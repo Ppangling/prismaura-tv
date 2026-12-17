@@ -1085,8 +1085,8 @@ test("unauthenticated cloud sources keep tab-cloud persistent with notice dot, a
   assert.ok(btnHtml.includes('<i class="rbadge">Hi-Res</i>'));
   assert.ok(btnHtml.includes('<i class="rbadge">MV</i>'));
 
-  // 4) 6-button utility bar switches to balanced 3x2 grid (.util.six), and Subscriptions sheet shows inline sync progress + locks buttons
-  assert.equal(getById("util").classList.contains("six"), true);
+  // 4) MV action is available and the subscriptions sheet locks the syncing row.
+  assert.equal(getById("util").classList.contains("has-mv"), true);
   getById("sources-subs-btn").click();
   assert.equal(getById("sheet").hidden, false);
   const subsSheetHtml = getById("sheet-body").innerHTML;

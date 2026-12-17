@@ -65,9 +65,11 @@ export function buildPhoneRemote() {
 
   const styleFiles = listOrderedFiles(PATHS.stylesDir, ".css");
 
+  const vinyl = fs.readFileSync(path.join(REPO_ROOT, "app/src/main/res/drawable-nodpi/home_empty_vinyl.webp"));
   const cssBlock = styleFiles
     .map((file) => indentBlock(fs.readFileSync(file, "utf8"), 2))
-    .join("\n\n");
+    .join("\n\n")
+    .replace("__EMPTY_VINYL__", () => "data:image/webp;base64," + vinyl.toString("base64"));
 
   const { outputFiles } = buildSync({
     absWorkingDir: TOOL_DIR,

@@ -2211,7 +2211,7 @@ class PointerAndTouchAdaptTest {
                 targetContext.getSharedPreferences("playback", MODE_PRIVATE).getBoolean("auto_resume", false),
             )
             sendKey(KeyEvent.KEYCODE_DPAD_LEFT)
-            label("播放", focused = true)
+            label("播放与搜索", focused = true)
 
             val snapshot = JSONObject(host.activity.phoneSnapshot("", 0))
             assertTrue("Phone snapshot must expose autoResume=true", snapshot.getBoolean("autoResume"))

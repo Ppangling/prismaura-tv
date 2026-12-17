@@ -1,5 +1,6 @@
-import { send, sendControl } from "../api/client";
-import { showMode, showQuality, showQueue, showSongActions, showSources, showTypes } from "../sheets/modal";
+import { poll, send, sendControl } from "../api/client";
+import { showMode, showQuality, showQueue, showSongActions, showSources, openSheet, closeSheet } from "../sheets/modal";
+import { showLyricSearch } from "../sheets/lyric-search";
 import { displayedPosition } from "../store/playback-clock";
 import { playbackState, sessionState } from "../store/state";
 import { $, toast } from "../views/dom";
@@ -86,6 +87,11 @@ export function bindControlsEvents() {
   });
   $("quality").addEventListener("click", showQuality);
   $("mode").addEventListener("click", showMode);
+  $("mini-play").addEventListener("click", function(){ $("play").click(); });
+  $("mini-queue").addEventListener("click", function(){
+    if (sessionState.snapshot.partyMode) $("tab-play").click();
+    else showQueue(true);
+  });
   $("queue").addEventListener("click", function(){ showQueue(true); });
   if ($("next-up-bar")) $("next-up-bar").addEventListener("click", function(){ showQueue(true); });
   var nowCoverImg = $("now-cover-img");
@@ -146,14 +152,24 @@ export function bindControlsEvents() {
       img.hidden = true;
     }
   }, true);
-  $("lyrics").addEventListener("click", function(){ sendControl("lyrics", "miniLyrics"); });
+  $("play-options").addEventListener("click", function(){
+    openSheet("播放选项", "", "playback-actions");
+  });
+  $("find-lyrics").addEventListener("click", showLyricSearch);
   $("mv").addEventListener("click", function(){ sendControl("mv", sessionState.snapshot && sessionState.snapshot.mvActive ? "closeMv" : "openMv"); });
   $("mv-restart").addEventListener("click", function(){ sendControl("mv-restart", "mvRestart"); });
   $("mv-loop").addEventListener("click", function(){ sendControl("mv-loop", "mvLoop"); });
   $("mv-speed").addEventListener("click", function(){ sendControl("mv-speed", "mvSpeed"); });
   $("mv-fill").addEventListener("click", function(){ sendControl("mv-fill", "mvFill"); });
-  $("player-btn").addEventListener("click", function(){ sendControl("player-btn", sessionState.snapshot && sessionState.snapshot.playerOpen && !sessionState.snapshot.mvActive ? "closePlayer" : "player"); });
-  $("pick-type").addEventListener("click", showTypes);
+  $("player-btn").addEventListener("click", function(){
+    closeSheet();
+    sendControl("player-btn", sessionState.snapshot && sessionState.snapshot.playerOpen && !sessionState.snapshot.mvActive ? "closePlayer" : "player");
+  });
+  $("pick-type").addEventListener("click", function(event){
+    var button = (event.target as Element).closest("[data-search-type]");
+    if (!button || button.getAttribute("aria-pressed") === "true") return;
+    send("searchType", button.getAttribute("data-search-type"), poll);
+  });
   $("pick-sources").addEventListener("click", showSources);
 
   $("seek").addEventListener("pointerdown", function(event){

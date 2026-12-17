@@ -199,6 +199,11 @@ export function submitAction(form: HTMLElement, type: string, value: string, fee
 
 /* ---- 与电视的往返 ---- */
 export function send(type: string, value?: string | number, after?: (result?: ActionResult) => void, feedback?: HTMLElement): Promise<ActionResult>{
+  if (sessionState.disconnects > 0 || sessionState.sessionExpired){
+    var error = sessionState.sessionExpired ? "会话已失效，请重新扫码" : "连接中断，请在重连后重试";
+    if (!feedback) toast(error);
+    return Promise.resolve({ok:false, error:error});
+  }
   var body = JSON.stringify({type:type, value:value == null ? "" : String(value), cid:partyClientId});
   if (preview){
     if (type === "queueRemove"){

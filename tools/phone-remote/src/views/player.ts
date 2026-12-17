@@ -9,6 +9,14 @@ import { ensureCloudPlaylistsLoaded, playlistMonogram, renderCloud } from "./clo
 import { renderFilters, renderSearchResults } from "./search";
 import { applySourcesFold, renderSources } from "./sources";
 
+var loopPath = "M3 11V9q0-4 4-4h13l-3-3m3 3-3 3M21 13v2q0 4-4 4H4l3 3m-3-3 3-3";
+var modePaths = {
+  sequential: "M4 12h16m-6-6 6 6-6 6",
+  repeat_all: loopPath,
+  repeat_one: loopPath + "M10 11l2-2v6",
+  shuffle: "M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3q2 0 4-3m4-6q2-3 4-3h3m-3-3 3 3-3 3"
+};
+
 function safeHttpImageUrl(raw?: string): string {
   var u = String(raw || "").trim();
   if (!/^https?:\/\//i.test(u) || /[\s"'<>]/.test(u)) return "";
@@ -39,6 +47,11 @@ function triggerFavAnimation(favorited: boolean, s: RemoteSnapshot){
   }, favorited ? 520 : 320);
 }
 
+function syncMiniPlayer(){
+  var s = sessionState.snapshot;
+  $("mini").hidden = navigationState.tab === "play" || !s || (!s.queueSize && !s.mvActive);
+}
+
 export function showTab(name: string){
   if (tabNames.indexOf(name) < 0) name = "play";
   if (name === "cloud" && (!cloudState.cloudTabAvailable || (sessionState.snapshot && sessionState.snapshot.partyMode))){
@@ -47,7 +60,13 @@ export function showTab(name: string){
   var main = document.querySelector(".main");
   var changed = name !== navigationState.tab;
   if (changed) navigationState.tabScroll[navigationState.tab] = main.scrollTop;
+  // 两种视图共用同一个图片节点，切页保留加载和备用封面的状态。
+  if (changed && (name === "play" || navigationState.tab === "play")){
+    var holder = $(name === "play" ? "hero" : "mini-cover");
+    holder.insertBefore($("now-cover"), holder.firstChild);
+  }
   navigationState.tab = name;
+  syncMiniPlayer();
   for (var i = 0; i < tabNames.length; i++) {
     var on = tabNames[i] === name;
     $("panel-" + tabNames[i]).hidden = !on;
@@ -128,7 +147,13 @@ function paintProgress(){
 export function startProgress(){
   if (playbackState.progressFrame) cancelAnimationFrame(playbackState.progressFrame);
   playbackState.progressFrame = 0;
-  if (navigationState.tab === "play" && !document.hidden) paintProgress();
+  if (document.hidden) return;
+  if (navigationState.tab === "play") paintProgress();
+  else if (!$("mini").hidden){
+    var duration = sessionState.snapshot.duration;
+    var ratio = duration > 0 ? displayedPosition(performance.now()) / duration : 0;
+    $("mini-progress").style.width = Math.min(100, Math.max(0, ratio * 100)) + "%";
+  }
 }
 export function seekTo(position: number){
   if (!canSeek()) return;
@@ -239,9 +264,9 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
     showTab("play");
   }
   var hasQueue = (s.queueSize || 0) > 0 || !!s.mvActive;
-  $("where").textContent = party
-    ? "聚会点歌台 · 客厅接龙点歌"
-    : (host + "在 " + (pageLabels[s.page] || s.page) + (s.mvActive ? " · MV" : s.playerOpen ? " · 播放器" : ""));
+  $("device").hidden = party;
+  $("party-title").hidden = !party;
+  $("where").textContent = host + " · " + (s.mvActive ? "MV" : s.playerOpen ? "播放器" : pageLabels[s.page] || s.page);
   var scopedStatus = Object.keys(s.tasks || {}).some(function(key){ return s.tasks[key].message === s.status; });
   var status = s.status || "";
   var routinePlayback = /^(正在播放|已暂停|上次听到)/.test(status) ||
@@ -251,24 +276,22 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
   $("status").hidden = !$("status").textContent;
   if (!party) renderPluginReplacement(s);
 
+  syncMiniPlayer();
+  if (sheetsState.sheetKind === "playback-actions" && (!hasQueue || s.mvActive)) closeSheet();
   $("now-card").hidden = !hasQueue;
   $("idle-line").hidden = hasQueue;
-  $("idle-text").textContent = party
-    ? "客厅暂未播放歌曲 · 去「点歌」搜索你想听的第一首歌"
-    : ("未在播放 · " + host + "还没有播放列表，去「搜索」标签找一首");
+  $("idle-text").textContent = "队列还是空的，搜一首喜欢的歌吧。";
+  $("idle-search").textContent = party ? "去点歌" : "搜索音乐";
   document.querySelector<HTMLElement>(".transport").hidden = party;
   document.querySelector<HTMLElement>(".util").hidden = party;
   $("player-btn").hidden = party;
   $("player-btn").textContent = (s.playerOpen && !s.mvActive ? "关闭" : "打开") + host + "播放器";
   $("party-header").hidden = !party;
   $("party-queue-card").hidden = !party;
-  $("pick-type").hidden = party;
+  $("pick-type").hidden = party || !(s.searchTypeOptions || []).length;
   $("open-tv-search").hidden = party;
-  $("search-card-title").textContent = party ? "搜索点歌" : "搜索音乐";
+  $("search-card-title").textContent = party ? "点歌" : "搜索";
   $("search-input").placeholder = party ? "输入歌名或歌手搜索点歌" : "歌曲、歌手、专辑或歌单";
-  $("search-helper").textContent = party
-    ? "点「点歌」排入队尾，「插播」排入下一首，不打断当前歌曲。"
-    : ("歌曲结果可直接点击播放；歌手、专辑和歌单详情在" + host + "查看。");
   if (party) renderPartyQueue(s);
   var customBtn = $("theme-custom");
   if (customBtn) customBtn.hidden = !s.customThemeUnlocked;
@@ -321,10 +344,20 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
   if (hasQueue){
     var inMv = !!s.mvActive;
     var displayTitle = (inMv && s.mvTitle ? s.mvTitle : s.title) || "未在播放";
-    $("eyebrow").textContent = inMv ? (s.mvStatus || ("正在观看 MV" + (s.mvTitle ? " · " + s.mvTitle : ""))) : (s.playbackMessage || (s.playing ? "正在播放" : "已暂停"));
+    $("eyebrow").textContent = inMv ? (s.mvStatus || "正在观看 MV") : (s.playbackMessage || (s.playing ? "正在播放" : "已暂停"));
     $("eq").classList.toggle("on", !!s.advancing);
     $("title").textContent = displayTitle;
-    $("artist").textContent = inMv ? (s.mvArtist || "") : (s.artist || "");
+    $("title").title = displayTitle;
+    var artist = (inMv ? s.mvArtist : s.artist) || "";
+    $("artist").textContent = artist;
+    $("track-source").textContent = inMv ? "" : s.source || "";
+    $("eyebrow").hidden = !inMv && s.playing && s.playbackPhase === "Ready" && !s.playbackMessage;
+    $("mini-title").textContent = displayTitle;
+    $("mini-open").setAttribute("aria-label", displayTitle + (party ? "，查看点歌队列" : "，返回播放页"));
+    $("mini-artist").textContent = party ? "查看点歌队列" : [artist, inMv && "MV"].filter(Boolean).join(" · ");
+    $("mini-play").hidden = party;
+    $("mini-queue").hidden = inMv && !party;
+    $("mini-queue").setAttribute("aria-label", party ? "点歌队列" : "播放队列");
     var monoEl = $("now-cover-mono");
     if (monoEl) monoEl.textContent = inMv ? "MV" : playlistMonogram(displayTitle);
     var coverImg = $("now-cover-img");
@@ -396,8 +429,8 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
       nextBar.hidden = !showNextBar;
       if (showNextBar){
         $("next-up-title").textContent = (isRepeatOne ? "单曲循环 · " : "") + (s.nextTitle || "");
-        $("next-up-artist").textContent = s.nextArtist ? (" — " + s.nextArtist) : "";
-        $("next-up-count").textContent = "队列 " + s.queueSize + " 首 ›";
+        $("next-up-artist").textContent = s.nextArtist ? (" · " + s.nextArtist) : "";
+        $("queue-position").textContent = String(s.queueIndex || 1);
       }
     }
     var tags = [];
@@ -407,10 +440,8 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
       if (s.mvLoop) tags.push("单曲循环");
       tags.push(s.mvFill ? "铺满屏幕" : "适应屏幕");
     } else {
-      if (s.source) tags.push(s.source);
       if (s.personalRadarActive) tags.push(s.personalRadarLoading ? "私人雷达 · 续曲中…" : "私人雷达 · 无限续播");
       else if (s.radioActive) tags.push("极光电台 · 无限续播");
-      tags.push("第 " + (s.queueIndex || 1) + " / " + s.queueSize + " 首");
     }
     $("tags").innerHTML = tags.map(function(tag){ return '<span class="tag">' + esc(tag) + "</span>"; }).join("");
 
@@ -426,22 +457,25 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
       $("play").innerHTML = s.playing
         ? '<svg viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>'
         : '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+      $("mini-play").innerHTML = $("play").innerHTML;
       $("play").setAttribute("data-state", nextPlayState);
     }
     $("play").setAttribute("aria-label", s.playbackPhase === "Failed" && !inMv ? "重试播放" : s.playing ? "暂停" : "播放");
+    $("mini-play").setAttribute("aria-label", $("play").getAttribute("aria-label"));
+    $("prev").setAttribute("data-skip", inMv && !s.mvCanPrev ? "−10s" : "");
+    $("next").setAttribute("data-skip", inMv && !s.mvCanNext ? "+10s" : "");
     var qualityLoading = isPlaybackLoading(s) && !s.quality && !s.qualityLabel;
     $("quality-text").textContent = qualityLoading ? "加载中" : (s.qualityLabel || qualityName(s.quality || "standard"));
     $("quality").title = "音源档位：" + $("quality-text").textContent + (s.streamFormat ? " · " + s.streamFormat : "");
     $("queue-text").textContent = String(s.queueSize);
     $("queue").title = "播放列表 · " + s.queueSize + " 首"
       + (s.personalRadarActive ? " · 私人雷达无限续播" : s.radioActive ? " · 极光电台无限续播" : "");
-    $("mode-text").textContent = modeShort[s.mode] || "顺序";
+    $("queue").setAttribute("aria-label", $("queue").title);
+    $("mode-icon").setAttribute("d", modePaths[s.mode] || modePaths.sequential);
     $("mode").title = "播放模式：" + (modeShort[s.mode] || "顺序")
       + (s.personalRadarActive ? " · 私人雷达无限续播中，切换模式会退出续播"
         : s.radioActive ? " · 电台已开启，切换模式会退出电台" : "");
     $("mode").setAttribute("aria-label", $("mode").title);
-    $("lyrics").classList.toggle("on", !!s.miniLyrics);
-    $("lyrics").title = s.miniLyrics ? "迷你歌词：开" : "迷你歌词：关";
     var isFav = !!s.favorite;
     var pendingFav = playbackState.pendingFavToggle;
     if (pendingFav){
@@ -458,8 +492,7 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
     $("fav").setAttribute("aria-pressed", String(isFav));
     var favSvg = $("fav").querySelector("svg");
     if (favSvg) favSvg.classList.toggle("heart-filled", isFav);
-    $("lyrics").setAttribute("aria-pressed", String(!!s.miniLyrics));
-    ["fav","quality","lyrics","queue","mode"].forEach(function(id){ $(id).hidden = inMv; });
+    ["fav","quality","play-options","queue","mode"].forEach(function(id){ $(id).hidden = party || inMv; });
     ["mv-restart","mv-loop","mv-speed","mv-fill"].forEach(function(id){ $(id).hidden = !inMv; });
     $("mv-loop").classList.toggle("on", !!s.mvLoop);
     $("mv-loop").setAttribute("aria-pressed", String(!!s.mvLoop));
@@ -470,7 +503,7 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
     $("mv-fill").setAttribute("aria-pressed", String(!!s.mvFill));
     $("mv-fill-text").textContent = s.mvFill ? "铺满" : "适应";
     $("mv").hidden = !(s.hasMv || inMv);
-    if ($("util")) $("util").classList.toggle("six", !inMv && !!s.hasMv);
+    $("util").classList.toggle("has-mv", !inMv && !!s.hasMv);
     $("mv").classList.toggle("on", inMv);
     $("mv").setAttribute("aria-pressed", String(inMv));
     $("mv-text").textContent = inMv ? "退出MV" : "MV";
@@ -532,7 +565,7 @@ function renderPartyQueue(s: RemoteSnapshot){
   var current = (s.queueIndex || 1) - 1;
   $("party-queue-count").textContent = s.queueSize ? ("共 " + s.queueSize + " 首") : "空队列";
   var predictableOrder = s.mode !== "repeat_one" || !!s.radioActive;
-  var sig = JSON.stringify([current, predictableOrder, songs]);
+  var sig = JSON.stringify([current, predictableOrder, s.playing, songs]);
   if (sig === playbackState.partyQueueSignature) return;
   playbackState.partyQueueSignature = sig;
   if (!songs.length){
@@ -545,14 +578,13 @@ function renderPartyQueue(s: RemoteSnapshot){
     var isNow = pos === current;
     var isPlayed = pos < current;
     var ahead = (!isNow && !isPlayed && predictableOrder && current >= 0) ? (pos - current - 1) : -1;
-    var waitLabel = isNow ? "播放中" : isPlayed ? "已播" : ahead === 0 ? "下一首" : (ahead > 0 && song.mine ? ("前面还有 " + ahead + " 首") : "");
+    var waitLabel = isNow ? (s.playing ? "播放中" : "当前曲目") : isPlayed ? "已播" : ahead === 0 ? "下一首" : (ahead > 0 && song.mine ? ("前面还有 " + ahead + " 首") : "");
     return '<div class="party-q-row' + (isNow ? ' on' : isPlayed ? ' played' : '') + '">'
-      + '<span class="party-q-num">' + (isNow ? '♪' : (pos + 1)) + '</span>'
+      + '<span class="party-q-num">' + (isNow ? '♪' : String(pos + 1).padStart(2, '0')) + '</span>'
       + '<div class="party-q-copy"><strong>' + esc(song.title || "未知歌曲") + '</strong>'
-      + '<small>' + esc(song.artist || "未知歌手") + '</small></div>'
-      + (song.guest ? '<span class="party-q-guest">' + esc(song.guest) + '</span>' : '')
+      + '<small>' + esc(song.artist || "未知歌手") + (song.guest ? ' · ' + esc(song.guest) + ' 点的' : '') + '</small></div>'
       + (waitLabel ? '<span class="party-q-guest' + (isPlayed ? ' muted' : '') + '">' + waitLabel + '</span>' : '')
-      + (!isNow && !isPlayed && song.mine ? '<button type="button" class="party-q-del" data-party-remove-index="' + idx + '" data-party-remove-key="' + esc(song.key || "") + '" data-party-remove-entry="' + esc(song.entryId || "") + '" data-party-remove-title="' + esc(song.title || "歌曲") + '">移除</button>' : '')
+      + (!isNow && !isPlayed && song.mine ? '<button type="button" class="party-q-del" data-party-remove-index="' + idx + '" data-party-remove-key="' + esc(song.key || "") + '" data-party-remove-entry="' + esc(song.entryId || "") + '" data-party-remove-title="' + esc(song.title || "歌曲") + '">撤回</button>' : '')
       + '</div>';
   }).join("");
 }
@@ -590,6 +622,8 @@ export function renderPreferences(s: RemoteSnapshot){
   if (searchLyrics) {
     searchLyrics.hidden = !s.songKey || s.partyMode || s.mvActive;
     searchLyrics.disabled = !!s.restoreBusy;
+    $("find-lyrics").hidden = searchLyrics.hidden;
+    $("find-lyrics").disabled = searchLyrics.disabled;
   }
   var enabledFallbacks = [];
   if (s.lyricLrclib) enabledFallbacks.push("LRCLIB");

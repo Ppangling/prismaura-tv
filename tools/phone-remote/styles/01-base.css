@@ -1,13 +1,15 @@
 :root{
-  --bg:#0B0C0E; --surface:#131519; --raised:#1C1F24; --backdrop:#050506;
-  --fg:#F2EEE6; --muted:#8E8A84; --accent:#E8C78D; --accent-fg:#191309;
+  --bg:#181616; --surface:#242121; --raised:#322e2d; --backdrop:#050506;
+  --fg:#fff6ec; --muted:#b8afa8; --accent:#f1bf85; --accent-fg:#191309;
   --accent-soft:rgba(232,199,141,.11); --accent-border:rgba(232,199,141,.42);
   --accent-glow:rgba(232,199,141,.22); --accent-track:rgba(232,199,141,.28);
-  --line:#292C31; --ok:#7BD88F; --bad:#DE8E8E;
+  --line:#373231; --ok:#7BD88F; --bad:#DE8E8E;
+  --serif:"Songti SC",STSong,"Noto Serif CJK SC",serif;
+  --gutter:clamp(16px,5.6vw,26px);
   color-scheme:dark;
 }
 body[data-theme="porcelain"]{
-  --bg:#F5F2EB; --surface:#EAE5DB; --raised:#DFD9CD; --backdrop:#CFC9BC;
+  --bg:#faf7f1; --surface:#EAE5DB; --raised:#DFD9CD; --backdrop:#CFC9BC;
   --fg:#242019; --muted:#655E52; --accent:#8A6626; --accent-fg:#FFFFFF;
   --accent-soft:rgba(138,102,38,.10); --accent-border:rgba(138,102,38,.42);
   --accent-glow:rgba(138,102,38,.20); --accent-track:rgba(138,102,38,.26);

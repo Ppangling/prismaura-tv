@@ -254,7 +254,7 @@ export function showSubscriptionsSheet(){
   openSheet("订阅源管理", html, "subscriptions");
 }
 
-/* ---- 选项抽屉：音质 / 播放列表 / 播放模式 / 类型 / 音源 ---- */
+/* ---- 选项抽屉：音质 / 播放列表 / 播放模式 / 音源 ---- */
 export function openOverlayHistory(){
   if (navigationState.overlayHistoryId !== null) return;
   var id = ++navigationState.overlaySequence;
@@ -299,7 +299,8 @@ function safeReturnFocus(target: FocusTarget | null, savedScroll: number | null)
 export function openSheet(title: string, html: string, kind: string){
   if (navigationState.overlayBackPending){ navigationState.pendingOverlayOpen = function(){ openSheet(title, html, kind); }; return; }
   var wasOpen = sheetsState.sheetOpen;
-  var focusIndex = Array.from<Element>($("sheet").querySelectorAll("button")).indexOf(document.activeElement);
+  var focusIndex = wasOpen && sheetsState.sheetKind === kind
+    ? Array.from<Element>($("sheet-body").querySelectorAll("button")).indexOf(document.activeElement) : -1;
   if (!wasOpen) {
     var main = mainScrollBox();
     navigationState.sheetSavedMainScroll = main ? main.scrollTop : 0;
@@ -309,17 +310,27 @@ export function openSheet(title: string, html: string, kind: string){
   var scrollTop = wasOpen && sheetsState.sheetKind === kind ? $("sheet-body").scrollTop : 0;
   sheetsState.sheetKind = kind || "";
   $("sheet-title").textContent = title;
-  $("sheet-body").innerHTML = html || '<p class="sheet-empty">没有可显示的内容</p>';
+  var fixed = kind === "device-pages" || kind === "playback-actions";
+  $("device-pages").hidden = kind !== "device-pages";
+  $("playback-actions").hidden = kind !== "playback-actions";
+  $("sheet-body").hidden = fixed;
+  $("sheet-body").innerHTML = fixed ? "" : html || '<p class="sheet-empty">没有可显示的内容</p>';
   var sheet = $("sheet");
   sheet.hidden = false;
   sheetsState.sheetOpen = true;
   document.querySelector(".shell").setAttribute("inert", "");
   document.querySelector(".shell").setAttribute("aria-hidden", "true");
   requestAnimationFrame(function(){
-    if (!sheetsState.sheetOpen) return;
+    if (!sheetsState.sheetOpen || sheetsState.sheetKind !== kind) return;
     sheet.classList.add("on");
     $("sheet-body").scrollTop = scrollTop;
-    var target = wasOpen && focusIndex >= 0 ? sheet.querySelectorAll("button")[focusIndex] : $("sheet-body").querySelector<HTMLElement>(".on") || $("sheet-body").querySelector<HTMLButtonElement>("button:not(:disabled)");
+    var content = fixed ? $(kind) : $("sheet-body");
+    var target = focusIndex >= 0 ? content.querySelectorAll("button")[focusIndex] : null;
+    if (!target || target.hidden || target.disabled){
+      target = content.querySelector<HTMLButtonElement>("button.on:not(:disabled):not([hidden])")
+        || content.querySelector<HTMLButtonElement>("button:not(:disabled):not([hidden]):not(.danger)");
+    }
+    if (fixed) content.scrollTop = 0;
     (target || $("sheet-close")).focus({preventScroll:true});
   });
 }
@@ -450,7 +461,7 @@ export function showQueue(scrollToCurrent?: boolean){
     }
     var activeEl = document.activeElement as HTMLElement | null;
     if (activeEl && body.contains(activeEl)){
-      var isDel = activeEl.classList.contains("queue-del");
+      var isDel = activeEl.classList.contains("queue-del") || activeEl.classList.contains("queue-more");
       if (isDel || activeEl.classList.contains("queue-item")){
         savedFocus = {
           entryId: activeEl.getAttribute("data-queue-entry") || "",
@@ -488,7 +499,8 @@ export function showQueue(scrollToCurrent?: boolean){
       + leadHtml
       + '<span class="queue-copy"><b>' + esc(song.title || "未知歌曲") + '</b><small>' + artistLine + '</small></span>'
       + '</button>'
-      + '<button type="button" class="queue-del" data-queue-remove="' + index + '" data-queue-key="' + esc(song.key || "") + '" data-queue-entry="' + esc(song.entryId || "") + '" data-queue-title="' + esc(song.title || "歌曲") + '" aria-label="移出' + esc(song.title || "歌曲") + '">移出</button>'
+      + '<button type="button" class="queue-more" aria-expanded="false" data-queue-key="' + esc(song.key || "") + '" data-queue-entry="' + esc(song.entryId || "") + '" aria-label="' + esc(song.title || "歌曲") + '，更多操作">⋯</button>'
+      + '<button type="button" class="queue-del" hidden data-queue-remove="' + index + '" data-queue-key="' + esc(song.key || "") + '" data-queue-entry="' + esc(song.entryId || "") + '" data-queue-title="' + esc(song.title || "歌曲") + '" aria-label="移出' + esc(song.title || "歌曲") + '">移出</button>'
       + '</div>';
   }).join("");
   if (radarActive){
@@ -536,7 +548,7 @@ export function showQueue(scrollToCurrent?: boolean){
       }
     }
     if (savedFocus){
-      var sel = savedFocus.isDel ? ".queue-del" : ".queue-item";
+      var sel = savedFocus.isDel ? ".queue-more" : ".queue-item";
       var btns = sb.querySelectorAll<HTMLButtonElement>(sel);
       var focusBtn: HTMLButtonElement | null = null;
       for (var fi = 0; fi < btns.length; fi++){
@@ -555,15 +567,6 @@ export function showSongActions(key: string){
   openSheet(song.title, '<p class="sheet-empty">' + esc([song.artist,song.album,song.source].filter(Boolean).join(' · ')) + '</p>'
     + '<button class="sheet-option" data-song-action="next">下一首播放</button>'
     + '<button class="sheet-option" data-song-action="last">添加到播放队列</button>', "songActions");
-}
-export function showTypes(){
-  var types = (sessionState.snapshot && sessionState.snapshot.searchTypeOptions) || [];
-  var current = sessionState.snapshot && sessionState.snapshot.searchType;
-  openSheet("搜索类型", types.map(function(t){
-    var on = t.id === current;
-    return '<button class="sheet-option' + (on ? " on" : "") + '" data-search-type="' + esc(t.id) + '">'
-      + "<span>" + esc(t.label) + "</span>" + (on ? tick : "") + "</button>";
-  }).join(""), "types");
 }
 /* 音源范围是多选：点一个就切换一个，抽屉不关，收起时才看到结果。 */
 export function showSources(){

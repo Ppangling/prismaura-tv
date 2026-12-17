@@ -95,6 +95,7 @@ export function bindPreferencesEvents() {
     });
   }
   $("panel-settings").addEventListener("change", handlePreferenceChange);
+  $("playback-actions").addEventListener("change", handlePreferenceChange);
   $("panel-sources").addEventListener("change", handlePreferenceChange);
   document.querySelectorAll<HTMLDetailsElement>("details.settings-fold[data-settings-group]").forEach(function(node){
     var gid = node.getAttribute("data-settings-group");

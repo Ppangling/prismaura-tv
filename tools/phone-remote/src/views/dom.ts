@@ -25,7 +25,7 @@ interface RemoteControls {
   "fav": HTMLButtonElement;
   "home-shelves": HTMLButtonElement;
   "lyric-fallback-btn": HTMLButtonElement;
-  "lyrics": HTMLButtonElement;
+  "find-lyrics": HTMLButtonElement;
   "mode": HTMLButtonElement;
   "musicfree-import": HTMLButtonElement;
   "mv": HTMLButtonElement;
@@ -40,7 +40,6 @@ interface RemoteControls {
   "party-guest-pill": HTMLButtonElement;
   "party-guest-save": HTMLButtonElement;
   "pick-sources": HTMLButtonElement;
-  "pick-type": HTMLButtonElement;
   "play": HTMLButtonElement;
   "player-btn": HTMLButtonElement;
   "plugin-file-pick": HTMLButtonElement;
@@ -88,5 +87,9 @@ export function toast(text: string){ var t = $("toast"); t.textContent = text; t
   toastTimer = setTimeout(function(){ t.classList.remove("on"); }, 1800); }
 export function chip(group, value){
   var nodes = document.querySelectorAll('[data-group="' + group + '"] button');
-  for (var i = 0; i < nodes.length; i++) nodes[i].classList.toggle("on", nodes[i].getAttribute("data-value") === value);
+  for (var i = 0; i < nodes.length; i++){
+    var selected = nodes[i].getAttribute("data-value") === value;
+    nodes[i].classList.toggle("on", selected);
+    nodes[i].setAttribute("aria-pressed", String(selected));
+  }
 }

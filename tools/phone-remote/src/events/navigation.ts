@@ -6,6 +6,12 @@ import { landFromLink, showTab, visibleTabNames } from "../views/player";
 import { applySourcesFold } from "../views/sources";
 
 export function bindNavigationEvents() {
+  $("mini-open").addEventListener("click", function(){ $("tab-play").click(); });
+  $("idle-search").addEventListener("click", function(){ $("tab-search").click(); });
+  $("show-import").addEventListener("click", function(){
+    $("import-fold").open = true;
+    $("import-fold").scrollIntoView({block:"start"});
+  });
   $("party-guest-pill").addEventListener("click", function(){
     $("party-guest-pill").hidden = true;
     $("party-guest-edit").hidden = false;

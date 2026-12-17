@@ -14,19 +14,34 @@ export function renderFilters(s: RemoteSnapshot){
   var types = s.searchTypeOptions || [];
   var enabled = (s.sources || []).filter(function(item){ return item.enabled; });
   var chosen = s.searchSources || [];
-  var signature = JSON.stringify([s.searchType, types.map(function(t){ return t.id; }), chosen, enabled.map(function(i){ return i.id; })]);
+  var signature = JSON.stringify([s.searchType, types, chosen, enabled.map(function(i){ return i.id; })]);
   if (signature === searchState.filtersSignature) return;
   searchState.filtersSignature = signature;
-  var type = types.filter(function(t){ return t.id === s.searchType; })[0] || types[0];
-  $("pick-type-text").textContent = type ? type.label : "歌曲";
-  $("pick-type").disabled = !types.length;
-  $("pick-sources-text").textContent = chosen.length ? String(chosen.length) + " 个" : "全部";
+  var group = $("pick-type");
+  var options = JSON.stringify(types);
+  if (group.getAttribute("data-options") !== options){
+    group.setAttribute("data-options", options);
+    group.innerHTML = types.map(function(t){
+      return '<button type="button" data-search-type="' + esc(t.id) + '">' + esc(t.label) + '</button>';
+    }).join("");
+  }
+  group.querySelectorAll("button").forEach(function(button){
+    button.setAttribute("aria-pressed", String(button.getAttribute("data-search-type") === s.searchType));
+  });
+  $("pick-sources-text").textContent = chosen.length ? String(chosen.length) + " 个音源" : "全部音源";
   $("pick-sources").disabled = !enabled.length;
   $("pick-sources").classList.toggle("narrow", chosen.length > 0);
   $("sources-hint").textContent = enabled.length + " 启用 / " + (s.sources || []).length + " 个";
 }
 
 export function renderSearchResults(s: RemoteSnapshot){
+  // 仅在输入框仍显示上次设备查询时同步，保留正在编辑的关键词。
+  var input = $("search-input");
+  var previous = input.getAttribute("data-term") || "";
+  if (previous !== (s.searchTerm || "")){
+    if (input.value === previous && document.activeElement !== input) input.value = s.searchTerm || "";
+    input.setAttribute("data-term", s.searchTerm || "");
+  }
   var party = !!s.partyMode;
   var music = party || s.searchType === "music";
   var songs = music ? s.searchResults || [] : [];
@@ -34,7 +49,7 @@ export function renderSearchResults(s: RemoteSnapshot){
   $("search-result-count").textContent = total ? total + (music ? " 首" : " 条") : "";
   var searchError = !s.searchBusy && !total && s.searchTerm && s.searchError ? String(s.searchError) : "";
   var message = !s.searchTerm ? (party ? "输入歌名或歌手开始点歌" : "输入关键词开始搜索") : !music ? "「" + s.searchTerm + "」的结果请在" + hostName(s) + "查看" :
-    s.searchBusy ? "正在搜索「" + s.searchTerm + "」…" : total ? ("「" + s.searchTerm + "」· " + (party ? "点击歌曲加入队列" : "点击歌曲播放")) :
+    s.searchBusy ? "正在搜索「" + s.searchTerm + "」…" : total ? (party ? "点歌排到队尾，插播排到下一首" : "点击歌曲播放") :
     searchError ? ("搜索异常：" + searchError) : "没有找到歌曲，可尝试其他关键词或音源";
   if (total > songs.length && music) message += "（手机显示前 " + songs.length + " 首）";
   if ($("search-result-status").textContent !== message) $("search-result-status").textContent = message;

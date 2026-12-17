@@ -1,6 +1,6 @@
 import { dismissFeedback, poll, send, sendControl, submitAction } from "../api/client";
 import { commitSourceOrder } from "./sources";
-import { closeSheet, openSourceConfig, preferenceChoices, removeSource, requestQueueCenter, requestQueueScrollTop, restoreMainScroll, showHomeShelves, showLyricFallbacks, showPreference, showRadioSources, showSourceDetail, showSourcePlatformSheet } from "../sheets/modal";
+import { openSheet, closeSheet, openSourceConfig, preferenceChoices, removeSource, requestQueueCenter, requestQueueScrollTop, restoreMainScroll, showHomeShelves, showLyricFallbacks, showPreference, showRadioSources, showSourceDetail, showSourcePlatformSheet } from "../sheets/modal";
 import { cloudState, hostName, navigationState, preferencesState, searchState, sessionState, sheetsState, sourcesState } from "../store/state";
 import { $, toast } from "../views/dom";
 import { handleFeedActionExpired, loadAccountFeed, openAccountFeed, openAccountFeedSheet, postFeedAction, renderAccountFeedSheet } from "../views/account-feeds";
@@ -8,8 +8,17 @@ import { renderPreferences, renderSheetTarget } from "../views/player";
 import { sourceNode } from "../views/sources";
 
 export function bindOverlaysEvents() {
+  function devicePages(){
+    if (!sessionState.snapshot || sessionState.snapshot.partyMode) return;
+    openSheet(hostName(sessionState.snapshot) + "页面", "", "device-pages");
+  }
+  $("device").addEventListener("click", devicePages);
+  $("settings-page-eyebrow").addEventListener("click", devicePages);
   document.querySelectorAll("[data-page]").forEach(function(button){
-    button.addEventListener("click", function(){ send("page", button.getAttribute("data-page"), poll); });
+    button.addEventListener("click", function(){
+      if (sheetsState.sheetKind === "device-pages") closeSheet();
+      send("page", button.getAttribute("data-page"), poll);
+    });
   });
   if ($("nav-player-btn")){
     $("nav-player-btn").addEventListener("click", function(){
@@ -17,6 +26,7 @@ export function bindOverlaysEvents() {
         toast(hostName(sessionState.snapshot) + "当前暂无播放曲目，请先点播歌曲");
         return;
       }
+      if (sheetsState.sheetKind === "device-pages") closeSheet();
       sendControl("nav-player-btn", sessionState.snapshot && sessionState.snapshot.playerOpen && !sessionState.snapshot.mvActive ? "closePlayer" : "player");
     });
   }
@@ -347,6 +357,17 @@ export function bindOverlaysEvents() {
     if (quality){ send("quality", quality.getAttribute("data-quality"), function(){ closeSheet(); poll(); }); return; }
     var mode = target.closest<HTMLButtonElement>("[data-mode]");
     if (mode){ send("mode", mode.getAttribute("data-mode"), function(){ closeSheet(); poll(); }); return; }
+    var more = target.closest<HTMLButtonElement>(".queue-more");
+    if (more){
+      var expand = more.getAttribute("aria-expanded") !== "true";
+      $("sheet-body").querySelectorAll('.queue-more[aria-expanded="true"]').forEach(function(button){
+        button.setAttribute("aria-expanded", "false");
+        (button.nextElementSibling as HTMLElement).hidden = true;
+      });
+      more.setAttribute("aria-expanded", String(expand));
+      (more.nextElementSibling as HTMLElement).hidden = !expand;
+      return;
+    }
     var queueRemove = target.closest<HTMLButtonElement>("[data-queue-remove]");
     if (queueRemove && !queueRemove.disabled){
       var rmIndex = Number(queueRemove.getAttribute("data-queue-remove"));
@@ -364,8 +385,6 @@ export function bindOverlaysEvents() {
     }
     var song = target.closest<HTMLButtonElement>("[data-queue]");
     if (song){ send("queuePlay", JSON.stringify({index:Number(song.getAttribute("data-queue")),key:song.getAttribute("data-queue-key"),entryId:song.getAttribute("data-queue-entry") || ""}), function(){ closeSheet(); poll(); }); return; }
-    var type = target.closest<HTMLButtonElement>("[data-search-type]");
-    if (type){ send("searchType", type.getAttribute("data-search-type"), function(){ closeSheet(); poll(); }); return; }
     var source = target.closest<HTMLButtonElement>("[data-search-source]");
     if (source){
       /* 多选：切换后抽屉保持打开，标记由 syncSheet() 跟上电视的确认结果。 */
@@ -376,7 +395,7 @@ export function bindOverlaysEvents() {
     if (!sheetsState.sheetOpen) return;
     if (event.key === "Escape"){ event.preventDefault(); closeSheet(); return; }
     if (event.key === "Tab"){
-      var buttons = Array.from($("sheet").querySelectorAll<HTMLButtonElement>("button:not(:disabled)")).filter(function(button){ return !button.hidden; });
+      var buttons = Array.from($("sheet").querySelectorAll<HTMLElement>("button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled)")).filter(function(control){ return !control.closest("[hidden]"); });
       var first = buttons[0], last = buttons[buttons.length - 1];
       if (event.shiftKey && document.activeElement === first){ event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && document.activeElement === last){ event.preventDefault(); first.focus(); }
