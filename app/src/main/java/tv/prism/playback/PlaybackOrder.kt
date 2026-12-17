@@ -53,6 +53,27 @@ internal class PlaybackOrder private constructor(
         listOfNotNull(current.takeIf { it in keys.indices }) + keys.indices.filter { it != current }.shuffled(),
     )
 
+    /** Shuffles only the positions holding [appendedIndices] in-place so played/current/play-next order stays intact. */
+    fun shuffleRange(
+        appendedIndices: Set<Int>,
+        random: kotlin.random.Random = kotlin.random.Random.Default,
+    ): PlaybackOrder {
+        if (appendedIndices.size <= 1) return this
+        val positions = mutableListOf<Int>()
+        val values = mutableListOf<Int>()
+        indices.forEachIndexed { pos, idx ->
+            if (idx in appendedIndices) {
+                positions += pos
+                values += idx
+            }
+        }
+        if (values.size <= 1) return this
+        values.shuffle(random)
+        val updated = indices.toMutableList()
+        positions.forEachIndexed { i, pos -> updated[pos] = values[i] }
+        return PlaybackOrder(keys, entryIds, updated)
+    }
+
     fun restored(saved: List<Int>, current: Int, shuffle: Boolean): PlaybackOrder =
         if (saved.size == keys.size && saved.toSet().size == keys.size && saved.all { it in keys.indices })
             PlaybackOrder(keys, entryIds, saved.toList())

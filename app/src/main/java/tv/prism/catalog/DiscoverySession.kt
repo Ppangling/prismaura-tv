@@ -20,6 +20,8 @@ import tv.prism.sources.requestRevision
 import tv.prism.DISCOVERY_FRESH_MS
 import tv.prism.sources.CallPriority
 import tv.prism.sources.PluginClient
+import tv.prism.sources.jsonPagedItemKey
+import tv.prism.sources.mergePagedItems
 import kotlinx.coroutines.CoroutineScope
 
 /** Activity-scoped recommendation and chart requests, cache and detail state. */
@@ -174,7 +176,7 @@ internal class DiscoverySession(
         }
         if (pending.isEmpty()) return
         val pendingIds = pending.mapTo(mutableSetOf()) { it.optString("id") }
-        chartPreviewLoadingIds = pendingIds
+        chartPreviewLoadingIds = chartPreviewLoadingIds + pendingIds
         // Adaptive bounded parallelism (1 on 2-worker TVs, up to 2 on 3–4 worker devices).
         // Already-dispatched previews finish under NonCancellable and populate chartPreviews
         // without triggering PluginService.loadSandbox reloads when leaving the screen.
@@ -226,10 +228,8 @@ internal class DiscoverySession(
         recommendationLoading = true
         val generation = ++recommendationGeneration
         val targetScope = plugin.id to tag.optString("id")
-        if (reset && !append) {
-            if (lastRecommendationScope != targetScope) {
-                recommendations = emptyList()
-            }
+        if (reset && !append && lastRecommendationScope != targetScope) {
+            recommendations = emptyList()
             recommendationPage = 1
             recommendationMore = false
         }
@@ -243,11 +243,18 @@ internal class DiscoverySession(
             val result = loaded.response
             val data = result.optJSONArray("data") ?: JSONArray()
             val items = (0 until minOf(data.length(), 100)).mapNotNull { data.optJSONObject(it) }
-            recommendations = if (append) recommendations + items else items
+            val merged = mergePagedItems(
+                existing = recommendations,
+                incoming = items,
+                append = append,
+                upstreamHasMore = !result.optBoolean("isEnd", true),
+                keyOf = { jsonPagedItemKey(it) },
+            )
+            recommendations = merged.items
             lastRecommendationScope = targetScope
             recommendationPage = loaded.number
             if (!append) recommendationsLoadedAt = android.os.SystemClock.elapsedRealtime()
-            recommendationMore = !result.optBoolean("isEnd", true)
+            recommendationMore = merged.hasMore
             recommendationStatus = when {
                 recommendations.isNotEmpty() -> ""
                 recommendationMore -> "本页暂无歌单，可继续加载"
@@ -469,16 +476,19 @@ internal class DiscoverySession(
                     chartInfo = mergeBrowseDetailMetadata("chart", chartInfo ?: chart, result)
                 }
                 val songs = chartTracks(plugin, result)
-                if (nextPage == 1) {
-                    chartSongs = songs
-                    if (songs.isNotEmpty()) {
-                        chartPreviews = chartPreviews + (chart.optString("id") to songs)
-                    }
-                } else {
-                    chartSongs = chartSongs + songs
+                val merged = mergePagedItems(
+                    existing = chartSongs,
+                    incoming = songs,
+                    append = nextPage > 1,
+                    upstreamHasMore = !result.optBoolean("isEnd", true),
+                    keyOf = { it.key },
+                )
+                chartSongs = merged.items
+                if (nextPage == 1 && merged.items.isNotEmpty()) {
+                    chartPreviews = chartPreviews + (chart.optString("id") to merged.items)
                 }
                 chartPage = loaded.number
-                chartMore = !result.optBoolean("isEnd", true)
+                chartMore = merged.hasMore
                 chartDetailStatus = when {
                     chartSongs.isNotEmpty() -> ""
                     chartMore -> "本页暂无歌曲，可继续加载"

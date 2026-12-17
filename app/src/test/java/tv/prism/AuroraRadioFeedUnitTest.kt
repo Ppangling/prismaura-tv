@@ -442,4 +442,103 @@ class AuroraRadioFeedUnitTest {
             resolveEffectiveRadioSources(setOf("qq", "deleted", "search"), installed),
         )
     }
+
+    @Test
+    fun timedOutSourceEntersFailureCooldownAndStopsStarvingHealthyPeers() = runBlocking {
+        val hanging = plugin("hanging", daily = true, radar = false)
+        val healthy = plugin("healthy", daily = true, radar = false)
+        val callsByPlugin = mutableMapOf<String, AtomicInteger>()
+
+        val gateway = object : RadioFeedGateway {
+            override fun eligibility(plugin: Plugin, nowMs: Long) = AccountFeedEntryEligibility.READY
+            override fun sessionRevision(plugin: Plugin) = "rev-1"
+            override fun cachedDaily(plugin: Plugin, nowMs: Long): List<Song>? = null
+            override fun cachedRadar(plugin: Plugin, nowMs: Long): PersonalRadarBatch? = null
+
+            override suspend fun fetchDaily(plugin: Plugin, priority: CallPriority, nowMs: Long): List<Song> {
+                callsByPlugin.getOrPut(plugin.id) { AtomicInteger(0) }.incrementAndGet()
+                if (plugin.id == "hanging") {
+                    delay(2_000L)
+                }
+                return listOf(track(plugin.id, "ok1", "${plugin.id}-曲目", "歌手-${plugin.id}"))
+            }
+
+            override suspend fun fetchRadar(plugin: Plugin, page: Int, priority: CallPriority): PersonalRadarBatch =
+                PersonalRadarBatch(emptyList(), loadedPage = page, hasMore = false)
+        }
+
+        val coordinator = RadioFeedCoordinator { 10_000L }
+
+        // First call: hanging source exceeds budgetMs, healthy source finishes.
+        val first = coordinator.collectPersonalized(
+            installedPlugins = listOf(hanging, healthy),
+            gateway = gateway,
+            budgetMs = 120L,
+            random = Random(7),
+        )
+        assertTrue(first.anyFailed)
+        assertEquals(listOf("healthy"), first.songs.map { it.pluginId })
+        assertEquals(1, callsByPlugin["hanging"]?.get())
+        assertEquals(1, callsByPlugin["healthy"]?.get())
+
+        // Second call within cooldown: hanging source must be skipped immediately without wasting budget.
+        val second = coordinator.collectPersonalized(
+            installedPlugins = listOf(hanging, healthy),
+            gateway = gateway,
+            budgetMs = 120L,
+            random = Random(7),
+        )
+        assertFalse("Cooling timed-out source must not fail the next call", second.anyFailed)
+        assertEquals(listOf("healthy"), second.songs.map { it.pluginId })
+        assertEquals("Timed-out source must remain in cooldown", 1, callsByPlugin["hanging"]?.get())
+        assertEquals(2, callsByPlugin["healthy"]?.get())
+    }
+
+    @Test
+    fun radarTailPaginationStopsWhenAppendPageYieldsZeroNewSongs() = runBlocking {
+        val p = plugin("dupRadar", daily = false, radar = true)
+        val calls = AtomicInteger(0)
+        val page1Songs = (1..4).map { i -> track("dupRadar", "r$i", "雷达歌$i", "歌手$i") }
+
+        val gateway = object : RadioFeedGateway {
+            override fun eligibility(plugin: Plugin, nowMs: Long) = AccountFeedEntryEligibility.READY
+            override fun sessionRevision(plugin: Plugin) = "rev-1"
+            override fun cachedDaily(plugin: Plugin, nowMs: Long): List<Song>? = null
+            override suspend fun fetchDaily(plugin: Plugin, priority: CallPriority, nowMs: Long): List<Song> = emptyList()
+            override fun cachedRadar(plugin: Plugin, nowMs: Long): PersonalRadarBatch? = null
+
+            override suspend fun fetchRadar(plugin: Plugin, page: Int, priority: CallPriority): PersonalRadarBatch {
+                calls.incrementAndGet()
+                // Broken upstream ignores page number and always returns page1Songs with hasMore=true
+                return PersonalRadarBatch(songs = page1Songs, loadedPage = page, hasMore = true)
+            }
+        }
+
+        val coordinator = RadioFeedCoordinator { 1_000L }
+
+        val first = coordinator.collectPersonalized(listOf(p), gateway, priority = CallPriority.CATALOG)
+        assertEquals(4, first.songs.size)
+        assertEquals(1, calls.get())
+
+        // Consume page 1; page 2 returns only duplicates -> coordinator must mark hasMore=false.
+        val consumed = page1Songs.mapTo(HashSet(), Discovery::radioIdentity)
+        val second = coordinator.collectPersonalized(
+            installedPlugins = listOf(p),
+            gateway = gateway,
+            excludedIdentities = consumed,
+            priority = CallPriority.BACKGROUND,
+        )
+        assertTrue(second.songs.isEmpty())
+        assertEquals(2, calls.get())
+
+        // Subsequent poll must NOT keep fetching duplicates endlessly.
+        val third = coordinator.collectPersonalized(
+            installedPlugins = listOf(p),
+            gateway = gateway,
+            excludedIdentities = consumed,
+            priority = CallPriority.BACKGROUND,
+        )
+        assertTrue(third.songs.isEmpty())
+        assertEquals("Duplicate append page must disable hasMore to stop infinite polling", 2, calls.get())
+    }
 }

@@ -612,7 +612,7 @@ suspend fun Plugins.fetchAccountFeed(
     val response = loaded.response
     val dataArray = response.opt("data") as? JSONArray ?: error("音源返回的数据格式无效（缺少 data 数组）")
     var currentLoadedPage = loaded.number
-    var currentIsEnd = response.optBoolean("isEnd", true)
+    val initialUpstreamHasMore = !response.optBoolean("isEnd", true)
 
     val resultPage = if (type.isPlaylistFeed) {
         val sliceCount = minOf(dataArray.length(), AccountFeedStore.MAX_PAGE_ITEMS)
@@ -625,30 +625,42 @@ suspend fun Plugins.fetchAccountFeed(
                 )
             }
         }
-        val merged = ((effectiveBase?.playlists ?: emptyList()) + incoming)
-            .distinctBy { it.dedupKey }
-            .take(AccountFeedStore.MAX_PLAYLISTS)
+        val mergedResult = mergePagedItems(
+            existing = effectiveBase?.playlists ?: emptyList(),
+            incoming = incoming,
+            append = append && effectiveBase != null,
+            upstreamHasMore = initialUpstreamHasMore,
+            keyOf = { it.dedupKey },
+            maxItems = AccountFeedStore.MAX_PLAYLISTS,
+        )
         val finishedAt = clock()
         AccountFeedPage(
             pluginId = plugin.id,
             type = type,
-            playlists = merged,
+            playlists = mergedResult.items,
             loadedPage = currentLoadedPage,
-            hasMore = !currentIsEnd && merged.size < AccountFeedStore.MAX_PLAYLISTS,
+            hasMore = mergedResult.hasMore,
             loadedAtMs = finishedAt,
             revision = expectedRevision,
         )
     } else {
         val incoming = parseAccountFeedSongs(plugin, dataArray)
-        var merged = ((effectiveBase?.songs ?: emptyList()) + incoming)
-            .distinctBy { it.key }
-            .take(AccountFeedStore.MAX_SONGS)
+        val initialMerge = mergePagedItems(
+            existing = effectiveBase?.songs ?: emptyList(),
+            incoming = incoming,
+            append = append && effectiveBase != null,
+            upstreamHasMore = initialUpstreamHasMore,
+            keyOf = { it.key },
+            maxItems = AccountFeedStore.MAX_SONGS,
+        )
+        var merged = initialMerge.items
+        var hasMoreAfterMerge = initialMerge.hasMore
         val targetItems = minInitialItems.coerceAtMost(AccountFeedStore.MAX_SONGS)
         if (!append && type == AccountFeedType.PERSONAL_RADAR && targetItems > 0) {
             var pagesFetched = 1
             while (
                 merged.size < targetItems &&
-                !currentIsEnd &&
+                hasMoreAfterMerge &&
                 pagesFetched < AccountFeedStore.PERSONAL_RADAR_INITIAL_MAX_PAGES &&
                 accountFeeds.isCurrentToken(plugin.id, type, token)
             ) {
@@ -658,7 +670,7 @@ suspend fun Plugins.fetchAccountFeed(
                     throw e
                 } catch (e: Exception) {
                     if (merged.isNotEmpty()) {
-                        currentIsEnd = false
+                        hasMoreAfterMerge = true
                         break
                     }
                     throw e
@@ -667,21 +679,25 @@ suspend fun Plugins.fetchAccountFeed(
                 val extraData = extraResponse.opt("data") as? JSONArray
                 if (extraData == null) {
                     if (merged.isNotEmpty()) {
-                        currentIsEnd = false
+                        hasMoreAfterMerge = true
                         break
                     }
                     error("音源返回的数据格式无效（缺少 data 数组）")
                 }
                 val extraSongs = parseAccountFeedSongs(plugin, extraData)
-                val nextMerged = (merged + extraSongs)
-                    .distinctBy { it.key }
-                    .take(AccountFeedStore.MAX_SONGS)
+                val extraMerge = mergePagedItems(
+                    existing = merged,
+                    incoming = extraSongs,
+                    append = true,
+                    upstreamHasMore = !extraResponse.optBoolean("isEnd", true),
+                    keyOf = { it.key },
+                    maxItems = AccountFeedStore.MAX_SONGS,
+                )
                 currentLoadedPage = extraLoaded.number
-                currentIsEnd = extraResponse.optBoolean("isEnd", true)
                 pagesFetched++
-                val addedNew = nextMerged.size > merged.size
-                merged = nextMerged
-                if (!addedNew) break
+                merged = extraMerge.items
+                hasMoreAfterMerge = extraMerge.hasMore
+                if (extraMerge.added.isEmpty()) break
             }
         }
         val finishedAt = clock()
@@ -690,7 +706,7 @@ suspend fun Plugins.fetchAccountFeed(
             type = type,
             songs = merged,
             loadedPage = currentLoadedPage,
-            hasMore = !currentIsEnd && merged.size < AccountFeedStore.MAX_SONGS,
+            hasMore = hasMoreAfterMerge,
             loadedAtMs = finishedAt,
             revision = expectedRevision,
         )

@@ -5,6 +5,9 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Semaphore
@@ -22,6 +25,7 @@ import tv.prism.sources.accountFeedSessionRevision
 import tv.prism.sources.cachedAccountFeed
 import tv.prism.sources.fetchAccountFeed
 import tv.prism.sources.fetchPersonalRadarBatch
+import tv.prism.sources.mergePagedItems
 
 internal data class RadioCandidateBatch(
     val songs: List<Song>,
@@ -158,6 +162,7 @@ internal class RadioFeedCoordinator(
         val semaphore = Semaphore(MAX_CONCURRENCY)
         val anyAttempted = AtomicBoolean(false)
         val anyFailed = AtomicBoolean(false)
+        val activeFetchFeeds = ConcurrentHashMap<Pair<String, String>, String>()
 
         val finishedInTime = withTimeoutOrNull(budgetMs) {
             supervisorScope {
@@ -168,10 +173,14 @@ internal class RadioFeedCoordinator(
                     ) {
                         anyAttempted.set(true)
                         launch {
+                            val feedKey = plugin.id to "daily"
                             try {
                                 val cached = gateway.cachedDaily(plugin, clock())
                                 val rawSongs = cached ?: semaphore.withPermit {
-                                    gateway.fetchDaily(plugin, priority, clock())
+                                    activeFetchFeeds[feedKey] = revision
+                                    gateway.fetchDaily(plugin, priority, clock()).also {
+                                        activeFetchFeeds.remove(feedKey)
+                                    }
                                 }
                                 clearFailure(plugin.id, "daily")
                                 val filtered = rawSongs
@@ -184,9 +193,18 @@ internal class RadioFeedCoordinator(
                                         songs = filtered.shuffled(random),
                                     )
                                 }
+                            } catch (e: TimeoutCancellationException) {
+                                if (currentCoroutineContext().isActive) {
+                                    activeFetchFeeds.remove(feedKey)
+                                    anyFailed.set(true)
+                                    recordFailure(plugin.id, "daily", revision, clock())
+                                } else {
+                                    throw e
+                                }
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Exception) {
+                                activeFetchFeeds.remove(feedKey)
                                 anyFailed.set(true)
                                 recordFailure(plugin.id, "daily", revision, clock())
                             }
@@ -198,6 +216,7 @@ internal class RadioFeedCoordinator(
                     ) {
                         anyAttempted.set(true)
                         launch {
+                            val feedKey = plugin.id to "radar"
                             try {
                                 val songs = loadNextRadarSongs(
                                     plugin = plugin,
@@ -206,6 +225,8 @@ internal class RadioFeedCoordinator(
                                     excludedIdentities = excludedIdentities,
                                     priority = priority,
                                     semaphore = semaphore,
+                                    onFetchStart = { activeFetchFeeds[feedKey] = revision },
+                                    onFetchEnd = { activeFetchFeeds.remove(feedKey) },
                                 )
                                 clearFailure(plugin.id, "radar")
                                 if (songs.isNotEmpty()) {
@@ -215,9 +236,18 @@ internal class RadioFeedCoordinator(
                                         songs = songs.take(MAX_BUCKET_SONGS).shuffled(random),
                                     )
                                 }
+                            } catch (e: TimeoutCancellationException) {
+                                if (currentCoroutineContext().isActive) {
+                                    activeFetchFeeds.remove(feedKey)
+                                    anyFailed.set(true)
+                                    recordFailure(plugin.id, "radar", revision, clock())
+                                } else {
+                                    throw e
+                                }
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Exception) {
+                                activeFetchFeeds.remove(feedKey)
                                 anyFailed.set(true)
                                 recordFailure(plugin.id, "radar", revision, clock())
                             }
@@ -227,6 +257,15 @@ internal class RadioFeedCoordinator(
             }
             true
         } ?: false
+
+        // Record cooldown only for feeds that actually held a fetch slot when our own budget expired
+        // (caller cancellation rethrows before reaching here, and queued peers never started).
+        if (!finishedInTime && activeFetchFeeds.isNotEmpty()) {
+            val timeoutAtMs = clock()
+            activeFetchFeeds.forEach { (key, revision) ->
+                recordFailure(key.first, key.second, revision, timeoutAtMs)
+            }
+        }
 
         val activeIds = installedPlugins.filter { it.enabled }.mapTo(HashSet()) { it.id }
         val orderedBuckets = completedBuckets
@@ -249,12 +288,15 @@ internal class RadioFeedCoordinator(
         excludedIdentities: Set<String>,
         priority: CallPriority,
         semaphore: Semaphore,
+        onFetchStart: () -> Unit = {},
+        onFetchEnd: () -> Unit = {},
     ): List<Song> {
         val current = radarCursors[plugin.id]?.takeIf { it.revision == revision }
         if (current == null) {
             val cached = gateway.cachedRadar(plugin, clock())
             val batch = cached ?: semaphore.withPermit {
-                gateway.fetchRadar(plugin, page = 1, priority = priority)
+                onFetchStart()
+                gateway.fetchRadar(plugin, page = 1, priority = priority).also { onFetchEnd() }
             }
             val unconsumed = batch.songs.filter {
                 it.pluginId == plugin.id && Discovery.radioIdentity(it) !in excludedIdentities
@@ -278,18 +320,26 @@ internal class RadioFeedCoordinator(
 
         val pageToLoad = current.nextPage.coerceAtLeast(1)
         val batch = semaphore.withPermit {
-            gateway.fetchRadar(plugin, page = pageToLoad, priority = priority)
+            onFetchStart()
+            gateway.fetchRadar(plugin, page = pageToLoad, priority = priority).also { onFetchEnd() }
         }
-        val merged = (remainingBuffered + batch.songs.filter {
+        val incoming = batch.songs.filter {
             it.pluginId == plugin.id && Discovery.radioIdentity(it) !in excludedIdentities
-        }).distinctBy { it.key }
+        }
+        val mergedResult = mergePagedItems(
+            existing = remainingBuffered,
+            incoming = incoming,
+            append = true,
+            upstreamHasMore = batch.hasMore,
+            keyOf = { it.key },
+        )
         radarCursors[plugin.id] = RadarCursor(
             revision = revision,
             nextPage = (batch.loadedPage + 1).coerceAtLeast(pageToLoad + 1),
-            hasMore = batch.hasMore,
-            buffered = merged,
+            hasMore = mergedResult.hasMore,
+            buffered = mergedResult.items,
         )
-        return merged
+        return mergedResult.items
     }
 
     companion object {

@@ -235,6 +235,7 @@ internal fun MainActivity.startRadioImpl(restart: Boolean = false, keepCurrent: 
                 radioRetryAt = 0L
                 if (continuing != null) {
                     ActiveQueue.radio = true
+                    ActiveQueue.collectionId = ""
                     val identity = Discovery.radioIdentity(continuing)
                     ActiveQueue.radioRecent = (ActiveQueue.radioRecent.filterNot { it == identity } + identity).takeLast(80)
                     queue = listOf(continuing) + songs.filterNot { Discovery.sameRadioRecording(it, continuing) }
@@ -364,7 +365,7 @@ internal fun MainActivity.ensurePersonalRadarTailImpl(force: Boolean = false): J
                 batch.songs.forEach { song ->
                     if (recentWindow.add(song.key)) added += song
                 }
-                if (added.isNotEmpty()) break
+                if (added.isNotEmpty() || batch.songs.isEmpty()) break
             }
             val live = ActiveQueue.personalRadar
             if (live == null || live.pluginId != session.pluginId || live.revision != session.revision) {
@@ -405,7 +406,8 @@ internal fun MainActivity.ensurePersonalRadarTailImpl(force: Boolean = false): J
                 personalRadarRetryAt = 0L
                 saveResume()
             } else {
-                ActiveQueue.personalRadar = live.copy(nextPage = currentNextPage, hasMore = currentHasMore)
+                // Stop infinite 15s re-polling when upstream returns only empty/duplicate pages.
+                ActiveQueue.personalRadar = live.copy(nextPage = currentNextPage, hasMore = false)
                 personalRadarRetryAt = android.os.SystemClock.elapsedRealtime() + 15_000
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
