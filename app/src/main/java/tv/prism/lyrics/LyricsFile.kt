@@ -1,14 +1,18 @@
 package tv.prism.lyrics
 
 import org.yaml.snakeyaml.LoaderOptions
-import org.yaml.snakeyaml.Yaml
+import org.yaml.snakeyaml.composer.Composer
 import org.yaml.snakeyaml.constructor.SafeConstructor
+import org.yaml.snakeyaml.parser.ParserImpl
+import org.yaml.snakeyaml.reader.StreamReader
+import org.yaml.snakeyaml.resolver.Resolver
 
 internal fun parseLyricsFile(raw: String): List<LyricLine>? {
     if (raw.length !in 1..524288 || !raw.contains("lines:")) return null
     val options = LoaderOptions().apply { maxAliasesForCollections = 0 }
     val document = try {
-        Yaml(SafeConstructor(options)).load<Any?>(raw) as? Map<*, *>
+        val composer = Composer(ParserImpl(StreamReader(raw), options), Resolver(), options)
+        SafeConstructor(options).apply { setComposer(composer) }.getSingleData(Any::class.java) as? Map<*, *>
     } catch (_: RuntimeException) {
         null
     } catch (_: LinkageError) {

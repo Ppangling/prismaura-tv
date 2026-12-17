@@ -78,8 +78,7 @@ fun verifyMinifiedOutput(variant: String, apkFile: File, mappingDir: File) {
         "tv.prism.sources.PluginService\$Bridge: void abortRequest(java.lang.String)",
         "tv.prism.sources.PluginService\$Bridge: void result(java.lang.String,java.lang.String)",
         "tv.prism.sources.PluginService\$Bridge: java.lang.String cookies(java.lang.String,java.lang.String)",
-        "org.yaml.snakeyaml.Yaml",
-        "org.yaml.snakeyaml.constructor.SafeConstructor",
+        "org.yaml.snakeyaml.TypeDescription",
         "androidx.work.impl.WorkDatabase_Impl",
     )
     val missingSeeds = requiredSeeds.filterNot { it in seeds }
