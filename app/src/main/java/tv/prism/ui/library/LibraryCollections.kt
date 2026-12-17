@@ -168,6 +168,7 @@ internal fun ColumnScope.LibraryCollections(
     emptyActionEdges: Modifier,
     detailFocus: (String) -> FocusRequester,
     onFocus: (FocusRequester) -> Unit,
+    onItemFocus: (String) -> Unit,
     registerPlaylist: (MusicPlaylist, FocusRequester) -> Unit,
     onDiscover: () -> Unit,
     onImport: () -> Unit,
@@ -375,7 +376,12 @@ internal fun ColumnScope.LibraryCollections(
                                                             right = FocusRequester.Cancel
                                                         }
                                                     }
-                                                    .onFocusChanged { if (it.isFocused) onFocus(cardFocus) },
+                                                    .onFocusChanged {
+                                                        if (it.isFocused) {
+                                                            onFocus(cardFocus)
+                                                            onItemFocus("subject:${subject.key}")
+                                                        }
+                                                    },
                                             onLongPress =
                                                 if (managing) null
                                                 else {
@@ -474,7 +480,12 @@ internal fun ColumnScope.LibraryCollections(
                                                             right = FocusRequester.Cancel
                                                         }
                                                     }
-                                                    .onFocusChanged { if (it.isFocused) onFocus(cardFocus) },
+                                                    .onFocusChanged {
+                                                        if (it.isFocused) {
+                                                            onFocus(cardFocus)
+                                                            onItemFocus("playlist:${list.id}")
+                                                        }
+                                                    },
                                             selected = if (managing) list.id in selectedKeys else null,
                                             onLongPress =
                                                 if (managing) null
@@ -550,7 +561,10 @@ internal fun ColumnScope.LibraryCollections(
                                                             }
                                                         }
                                                         .onFocusChanged {
-                                                            if (it.isFocused) onFocus(cardFocus)
+                                                            if (it.isFocused) {
+                                                                onFocus(cardFocus)
+                                                                onItemFocus("sheet:${subject.key}")
+                                                            }
                                                         },
                                                 onLongPress = { onSubjectMenu(subject, cardFocus) },
                                                 onClick = { onPickSubject(subject) },

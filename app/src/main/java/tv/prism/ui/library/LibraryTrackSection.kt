@@ -234,6 +234,7 @@ internal fun ColumnScope.LibraryTrackList(
     header: FocusAnchor,
     trackFocus: (String) -> FocusRequester,
     onFocus: (FocusRequester) -> Unit,
+    onItemFocus: (String) -> Unit,
     registerTrack: (Song, FocusRequester) -> Unit,
     onPick: (Song) -> Unit,
     onMenu: (Song, FocusRequester, String) -> Unit,
@@ -368,7 +369,12 @@ internal fun ColumnScope.LibraryTrackList(
                                     },
                                 )
                                 /* 迷你条按上回到离开时的那一行，而不是页首 tab。 */
-                                .onFocusChanged { if (it.isFocused) onFocus(rowFocus) },
+                                .onFocusChanged {
+                                    if (it.isFocused) {
+                                        onFocus(rowFocus)
+                                        onItemFocus(rowKey)
+                                    }
+                                },
                         current = currentSongKey == song.key,
                         showMv = song.pluginId in mvCapableIds,
                         favorite = song.key in favoriteKeys,
@@ -514,45 +520,6 @@ internal fun LibraryFilterField(
                     if (!hasDownAnchor) down = FocusRequester.Cancel
                 },
         )
-    }
-}
-
-@Composable
-internal fun LibraryTrackRemovalRecoveryEffect(
-    selectedList: String,
-    trackCount: Int,
-    tabActive: Boolean,
-    windowFocused: Boolean,
-    playerOpen: Boolean,
-    shouldAutoFocus: () -> Boolean,
-    hasPaneOrRailFocus: () -> Boolean,
-    onRecoverFocus: () -> Unit,
-) {
-    val windowInfo = LocalWindowInfo.current
-    val latestTabActive by rememberUpdatedState(tabActive)
-    val latestShouldAutoFocus by rememberUpdatedState(shouldAutoFocus)
-    val latestHasFocus by rememberUpdatedState(hasPaneOrRailFocus)
-    val latestRecover by rememberUpdatedState(onRecoverFocus)
-    var prevCount by remember(selectedList) { mutableIntStateOf(trackCount) }
-    var pendingRecovery by remember(selectedList) { mutableStateOf(false) }
-
-    LaunchedEffect(selectedList, trackCount) {
-        if (trackCount >= 0 && prevCount > trackCount) {
-            pendingRecovery = true
-        }
-        prevCount = trackCount
-    }
-    LaunchedEffect(selectedList, pendingRecovery, trackCount, windowFocused, tabActive, playerOpen) {
-        if (!pendingRecovery || !tabActive || !windowFocused || playerOpen) return@LaunchedEffect
-        if (!latestShouldAutoFocus()) {
-            pendingRecovery = false
-            return@LaunchedEffect
-        }
-        repeat(3) { withFrameNanos {} }
-        if (!latestTabActive || !windowInfo.isWindowFocused || playerOpen) return@LaunchedEffect
-        pendingRecovery = false
-        if (!latestShouldAutoFocus() || latestHasFocus()) return@LaunchedEffect
-        latestRecover()
     }
 }
 

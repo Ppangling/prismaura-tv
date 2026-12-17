@@ -33,7 +33,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -56,6 +55,8 @@ import tv.prism.library.LibraryState
 import tv.prism.library.Song
 import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.rememberInTouchMode
+import tv.prism.ui.widgets.DynamicListFocusMemory
+import tv.prism.ui.widgets.DynamicListFocusRecoveryEffect
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalListScrolling
@@ -300,6 +301,11 @@ internal fun HomePage(
     var focusMove by remember { mutableStateOf<Job?>(null) }
     var bodyHasFocus by remember { mutableStateOf(false) }
     val latestBodyHasFocus by rememberUpdatedState(bodyHasFocus)
+    val shelfFocus = remember(activeShelfId) { DynamicListFocusMemory() }
+    val captureNonShelfFocus: (FocusRequester) -> Unit = { req ->
+        shelfFocus.onFocused(null)
+        onCardFocused(req)
+    }
     val hadBodyFocusBeforeChange = remember(layoutMode, visibleShelves.size, activeShelfId) {
         bodyHasFocus
     }
@@ -425,27 +431,38 @@ internal fun HomePage(
         return true
     }
 
+    suspend fun requestShelfCard(index: Int): Boolean {
+        val target = shelfCardRequesters.getOrNull(index) ?: return false
+        return target.requestAfterScroll {
+            val listIndex = when {
+                useShortWideSplit -> 0
+                useHorizontalStrip -> 2
+                else -> 2 + index / gridCols
+            }
+            focus.list.scrollToItem(listIndex)
+            if (useHorizontalStrip) shelfRowState.scrollToItem(index)
+        }
+    }
+
+    DynamicListFocusRecoveryEffect(
+        itemKeys = activeShelf?.cardKeys.orEmpty(),
+        memory = shelfFocus,
+        tabActive = tabActive,
+        windowFocused = windowFocused,
+        blocked = returnToPlaylist != null,
+        shouldAutoFocus = { !latestInTouchMode && !latestIsPlayerOverlayOpen() },
+        hasHostFocus = { bodyHasFocus },
+        focusItem = { index, _ -> requestShelfCard(index) },
+        focusFallback = { focus.entry().requestIfAttached() },
+    )
+
     fun focusShelfCard(targetIndex: Int): Boolean {
         if (shelfCardRequesters.isEmpty()) return false
         val index = targetIndex.coerceIn(0, shelfCardRequesters.lastIndex)
-        val targetReq = shelfCardRequesters[index]
         focusMove?.cancel()
-        if (runCatching { targetReq.requestFocus() }.getOrDefault(false)) return true
-        val listIndex = when {
-            useShortWideSplit -> 0
-            useHorizontalStrip -> 2
-            else -> 2 + index / gridCols
-        }
+        if (runCatching { shelfCardRequesters[index].requestFocus() }.getOrDefault(false)) return true
         focusMove = scope.launch {
-            val moved = targetReq.requestAfterScroll {
-                focus.list.scrollToItem(listIndex)
-                if (useHorizontalStrip) {
-                    shelfRowState.scrollToItem(index)
-                }
-            }
-            if (!moved) {
-                focus.entry().requestIfAttached()
-            }
+            if (!requestShelfCard(index)) focus.entry().requestIfAttached()
         }
         return true
     }
@@ -498,12 +515,6 @@ internal fun HomePage(
         state.song?.let { current -> state.library.favorites.any { it.key == current.key } } == true
     }
     val edgeReveal = rememberEdgeBringIntoViewSpec(12.dp)
-    // Only pass FocusAnchors guaranteed to be attached in composition as focusRestorer fallback;
-    // passing a detached FocusRequester from a scrolled-off shelf card or tab crashes moveFocus.
-    val homeRestorerFallback = heroAnchor.takeIf { it.attached }?.requester
-        ?: focus.radio.takeIf { it.attached }?.requester
-        ?: FocusRequester.Default
-
     val renderHero: @Composable (Boolean) -> Unit = { splitPane ->
         val heroUpTarget = {
             when {
@@ -569,7 +580,7 @@ internal fun HomePage(
             },
             onHeroFocusChanged = { req ->
                 lastHeroFocus = req
-                onCardFocused(req)
+                captureNonShelfFocus(req)
                 scrollHeaderIntoViewIfNeeded()
             },
         )
@@ -591,7 +602,7 @@ internal fun HomePage(
                 focusRememberedShelfCard()
             },
             onLeftFromFirstTab = if (splitPane) { { focusHeader() } } else null,
-            onFocusCaptured = { req -> onCardFocused(req) },
+            onFocusCaptured = { req -> captureNonShelfFocus(req) },
             modifier = Modifier.padding(bottom = if (isShort) 6.dp else 8.dp),
             trailingSlot = { lastTabReq ->
                 HomeRadioButton(
@@ -605,7 +616,7 @@ internal fun HomePage(
                     modifier = Modifier
                         .focusAnchor(focus.radio)
                         .keepFocusVisible()
-                        .onFocusChanged { if (it.isFocused) onCardFocused(focus.radio.requester) }
+                        .onFocusChanged { if (it.isFocused) captureNonShelfFocus(focus.radio.requester) }
                         .focusProperties {
                             if (lastTabReq != null) {
                                 left = lastTabReq
@@ -640,6 +651,7 @@ internal fun HomePage(
             cardRequesters = shelfCardRequesters,
             currentSongKey = state.song?.key,
             onCardFocused = { key, index, req ->
+                shelfFocus.onFocused(key)
                 rowMemory[shelf.id] = key to index
                 onCardFocused(req)
             },
@@ -678,7 +690,6 @@ internal fun HomePage(
                     )
                     .focusAnchor(focus.body)
                     .onFocusChanged { bodyHasFocus = it.hasFocus }
-                    .focusRestorer(homeRestorerFallback)
                     .focusGroup(),
                 state = focus.list,
                 contentPadding = PaddingValues(
@@ -717,7 +728,7 @@ internal fun HomePage(
                                 version = state.updateVersion,
                                 focus = focus,
                                 actions = actions,
-                                onCardFocused = onCardFocused,
+                                onCardFocused = captureNonShelfFocus,
                                 onSkipped = {
                                     scope.launch {
                                         withFrameNanos {}
@@ -763,7 +774,7 @@ internal fun HomePage(
                                     }
                                     .onFocusChanged {
                                         if (it.isFocused) {
-                                            onCardFocused(focus.hero.requester)
+                                            captureNonShelfFocus(focus.hero.requester)
                                             scrollHeaderIntoViewIfNeeded()
                                         }
                                     }
@@ -780,7 +791,7 @@ internal fun HomePage(
                                     }
                                     .onFocusChanged {
                                         if (it.isFocused) {
-                                            onCardFocused(focus.guideHelp)
+                                            captureNonShelfFocus(focus.guideHelp)
                                             scrollHeaderIntoViewIfNeeded()
                                         }
                                     }
@@ -807,7 +818,7 @@ internal fun HomePage(
                                     .focusAnchor(focus.hero)
                                     .onFocusChanged {
                                         if (it.isFocused) {
-                                            onCardFocused(focus.hero.requester)
+                                            captureNonShelfFocus(focus.hero.requester)
                                             scrollHeaderIntoViewIfNeeded()
                                         }
                                     }
@@ -822,7 +833,7 @@ internal fun HomePage(
                                     .focusRequester(focus.guideHelp)
                                     .onFocusChanged {
                                         if (it.isFocused) {
-                                            onCardFocused(focus.guideHelp)
+                                            captureNonShelfFocus(focus.guideHelp)
                                             scrollHeaderIntoViewIfNeeded()
                                         }
                                     }
@@ -878,6 +889,7 @@ internal fun HomePage(
                                 cardRequesters = shelfCardRequesters,
                                 currentSongKey = state.song?.key,
                                 onCardFocused = { key, index, req ->
+                                    shelfFocus.onFocused(key)
                                     rowMemory[activeShelf.id] = key to index
                                     onCardFocused(req)
                                 },
@@ -939,7 +951,7 @@ internal fun HomePage(
                                     ?: actions.openSources(false)
                             },
                             onDiscoverClick = actions.discover,
-                            onFocusCaptured = onCardFocused,
+                            onFocusCaptured = captureNonShelfFocus,
                         )
                     }
                 }

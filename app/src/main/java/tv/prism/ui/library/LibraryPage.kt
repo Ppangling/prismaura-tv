@@ -26,6 +26,8 @@ import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.settings.supportsCloudAccount
 import tv.prism.ui.widgets.ActiveInputSession
+import tv.prism.ui.widgets.DynamicListFocusMemory
+import tv.prism.ui.widgets.DynamicListFocusRecoveryEffect
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.LocalListScrolling
 import tv.prism.ui.widgets.PrismAction
@@ -33,6 +35,7 @@ import tv.prism.ui.widgets.PrismPageHead
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.requestIfAttached
+import tv.prism.ui.widgets.uniqueComposeKeys
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -128,11 +131,6 @@ internal fun LibraryPage(
         "cloud:${selectedCloudPlugin.id}"
     } else {
         libraryTabKey
-    }
-
-    val recordContentFocus: (FocusRequester) -> Unit = { requester ->
-        categoryFocusMemory[focusMemoryKey] = requester
-        focus.onFocused(requester)
     }
 
     LaunchedEffect(categoryPickerOpen, windowFocused, pendingCategoryReturnFocus, tabActive) {
@@ -369,6 +367,36 @@ internal fun LibraryPage(
         showingPlaylists -> playlistMatches.isNullOrEmpty() && sheetMatches.isNullOrEmpty()
         else -> matches.isNullOrEmpty()
     }
+    val listFocusMemory = remember(selectedList) { DynamicListFocusMemory() }
+    val listItemKeys = when {
+        showingCloud -> emptyList()
+        showingSubjects -> remember(subjectMatches) { subjectMatches.orEmpty().map { "subject:${it.key}" } }
+        showingPlaylists -> remember(playlistMatches, sheetMatches, libraryManage) {
+            playlistMatches.orEmpty().map { "playlist:${it.id}" } +
+                if (libraryManage) emptyList() else sheetMatches.orEmpty().map { "sheet:${it.key}" }
+        }
+        else -> remember(matches) { uniqueComposeKeys(matches.orEmpty()) { it.key } }
+    }
+    val recordContentFocus: (FocusRequester) -> Unit = { requester ->
+        categoryFocusMemory[focusMemoryKey] = requester
+        focus.onFocused(requester)
+        listFocusMemory.onFocused(null)
+    }
+    suspend fun focusLibraryListItem(index: Int, key: String): Boolean {
+        val cols = activeCols.coerceAtLeast(1)
+        val localCount = playlistMatches.orEmpty().size
+        val requester = if (showingSubjects || showingPlaylists) focus.detailFor(key) else focus.trackFor(key)
+        return requester.requestAfterScroll {
+            val row = when {
+                // Saved sheets follow the local grid and a section header, even with no local playlists.
+                showingPlaylists && index >= localCount ->
+                    (localCount + cols - 1) / cols + 1 + (index - localCount) / cols
+                showingSubjects || showingPlaylists -> index / cols
+                else -> index
+            }
+            scrollingList.scrollToItem(row)
+        }
+    }
     LaunchedEffect(filterActive, tabActive) {
         if (!tabActive) return@LaunchedEffect
         if (filterActive) {
@@ -379,19 +407,20 @@ internal fun LibraryPage(
             }
         }
     }
-    LibraryTrackRemovalRecoveryEffect(
-        selectedList = selectedList,
-        trackCount = if (!showingCloud && !showingSubjects && !showingPlaylists) (matches?.size ?: songs.size) else -1,
+    DynamicListFocusRecoveryEffect(
+        itemKeys = listItemKeys,
+        memory = listFocusMemory,
         tabActive = tabActive,
         windowFocused = windowFocused,
-        playerOpen = focus.playerOpen,
+        blocked = focus.playerOpen || filterActive,
         shouldAutoFocus = ::shouldAutoFocus,
-        hasPaneOrRailFocus = { contentPaneHasFocus || railHasFocus },
-        onRecoverFocus = {
+        hasHostFocus = { contentPaneHasFocus || railHasFocus },
+        focusItem = ::focusLibraryListItem,
+        focusFallback = {
             inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
             val recovered = focus.content.requestIfAttached() || focus.empty.requestIfAttached() ||
                 focus.header.requestIfAttached() || focus.back.requestIfAttached() || activeRailAnchor.requestIfAttached()
-            if (!recovered) runCatching { focus.nav.requestFocus() }
+            if (recovered) true else runCatching { focus.nav.requestFocus() }.getOrDefault(false)
         },
     )
     LaunchedEffect(term, filterPending, filterEmpty) {
@@ -776,6 +805,7 @@ internal fun LibraryPage(
                 emptyActionEdges = if (hasDualEmptyActions) emptyDualPrimaryEdges else emptyActionEdges,
                 detailFocus = focus.detailFor,
                 onFocus = recordContentFocus,
+                onItemFocus = listFocusMemory::onFocused,
                 registerPlaylist = focus.registerPlaylist,
                 onDiscover = actions.discover,
                 onImport = { actions.importPlaylist(focus.empty.requester) },
@@ -848,6 +878,7 @@ internal fun LibraryPage(
                 header = firstHeaderAction ?: focus.header,
                 trackFocus = focus.trackFor,
                 onFocus = recordContentFocus,
+                onItemFocus = listFocusMemory::onFocused,
                 registerTrack = focus.registerTrack,
                 onPick = {
                     if (libraryManage) libraryViewModel.toggle(it.key) else actions.playSong(it)

@@ -1,5 +1,6 @@
 package tv.prism.ui.search
 
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyListState
@@ -44,6 +45,8 @@ import tv.prism.ui.SearchViewModel
 import tv.prism.ui.adaptiveSheetGridColumns
 import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.requestKeyboardModeIfRemote
+import tv.prism.ui.widgets.DynamicListFocusMemory
+import tv.prism.ui.widgets.DynamicListFocusRecoveryEffect
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalListScrolling
@@ -149,6 +152,7 @@ internal fun SearchPage(
     val inTouchMode = rememberInTouchMode()
     val latestInTouchMode by rememberUpdatedState(inTouchMode)
     fun shouldAutoFocus(): Boolean = latestTabActive && !latestInTouchMode
+    var searchPageHasFocus by remember { mutableStateOf(false) }
     fun search(query: String, append: Boolean = false) = actions.submit(query, append)
     CompositionLocalProvider(LocalListScrolling provides { focus.list.isScrollInProgress }) {
         val viewport = LocalPrismViewport.current
@@ -168,7 +172,7 @@ internal fun SearchPage(
             PrismWidthClass.Medium -> 2
             PrismWidthClass.Expanded -> 3
         }
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().onFocusChanged { searchPageHasFocus = it.hasFocus }.focusGroup()) {
             val focusScope = focus.scope
             val (searchRowLayout, focusSearchRow) = rememberVerticalFocusSearch()
             val localMusicMatches = remember(libraryState, searchTerm, searchType) {
@@ -221,6 +225,13 @@ internal fun SearchPage(
             val currentLocalCount by rememberUpdatedState(localMusicMatches.size)
             val displayMusicKeys = remember(displayMusicResults) {
                 uniqueComposeKeys(displayMusicResults) { it.key }
+            }
+            val searchResultFocusMemory = remember(searchType, searchTerm, pluginSignature, searchSources) {
+                DynamicListFocusMemory()
+            }
+            val currentSearchResultKeys = remember(searchType, displayMusicKeys, entities) {
+                if (searchType == "music") displayMusicKeys
+                else entities.map { searchEntityFocusKey(searchType, it) }
             }
             val showMore =
                 hasMore || moreFocused || appendFromCount >= 0 || pendingAppendFocusIndex >= 0
@@ -582,6 +593,19 @@ internal fun SearchPage(
                before LazyColumn attaches row 0; allow one-shot reclaim when SearchPage mounted with focusSearchResults. */
             var reclaimNavOnMount by remember { mutableStateOf(focusSearchResults && !navBarFocused) }
             val blockedByNav = navBarFocused && !reclaimNavOnMount
+            DynamicListFocusRecoveryEffect(
+                itemKeys = currentSearchResultKeys,
+                memory = searchResultFocusMemory,
+                tabActive = tabActive,
+                windowFocused = windowFocused,
+                blocked = playerOpen || searchFiltersOpen || suggestionsVisible,
+                shouldAutoFocus = ::shouldAutoFocus,
+                hasHostFocus = { searchPageHasFocus },
+                focusItem = { index, _ -> focusResultAt(index) },
+                focusFallback = {
+                    focus.results.requestIfAttached() || focus.input.requestIfAttached()
+                },
+            )
             LaunchedEffect(
                 tabActive,
                 windowFocused,
@@ -937,6 +961,7 @@ internal fun SearchPage(
                         focus.memory,
                         focus.registerTrack,
                         onEntryFocusChanged = { firstResultFocused = it },
+                        onResultFocused = searchResultFocusMemory::onFocused,
                     ),
                     onPlay = actions.play,
                     onTrackMenu = actions.showTrackMenu,

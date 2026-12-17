@@ -491,6 +491,72 @@ internal suspend fun LazyListState.revealFocusRow(index: Int, motion: Boolean) {
     }
 }
 
+/** Keep a removed card's slot until its dialog closes or another control takes focus. */
+internal class DynamicListFocusMemory {
+    var focusedKey: String? = null
+        private set
+    var pendingIndex by mutableStateOf<Int?>(null)
+
+    fun onFocused(key: String?) {
+        focusedKey = key
+        pendingIndex = null
+    }
+}
+
+@Composable
+internal fun DynamicListFocusRecoveryEffect(
+    itemKeys: List<String>,
+    memory: DynamicListFocusMemory,
+    tabActive: Boolean,
+    windowFocused: Boolean,
+    blocked: Boolean,
+    shouldAutoFocus: () -> Boolean,
+    hasHostFocus: () -> Boolean,
+    focusItem: suspend (index: Int, key: String) -> Boolean,
+    focusFallback: () -> Boolean,
+) {
+    val windowInfo = LocalWindowInfo.current
+    val latestShouldAutoFocus by rememberUpdatedState(shouldAutoFocus)
+    val latestHasFocus by rememberUpdatedState(hasHostFocus)
+    val latestFocusItem by rememberUpdatedState(focusItem)
+    val latestFallback by rememberUpdatedState(focusFallback)
+
+    // Read the outgoing focus before Compose detaches the old row. Only commit after composition.
+    val previousKeys = remember(memory) { mutableStateOf(itemKeys) }
+    val removedIndex = remember(memory, itemKeys) {
+        val key = memory.focusedKey
+        if (key != null && tabActive && hasHostFocus() && key !in itemKeys) {
+            previousKeys.value.indexOf(key).takeIf { it >= 0 }
+        } else null
+    }
+    SideEffect {
+        if (previousKeys.value != itemKeys) {
+            previousKeys.value = itemKeys
+            if (removedIndex != null && memory.focusedKey !in itemKeys) {
+                memory.onFocused(null)
+                memory.pendingIndex = removedIndex
+            }
+        }
+    }
+
+    val pending = memory.pendingIndex
+    LaunchedEffect(memory, itemKeys, pending, tabActive, windowFocused, blocked) {
+        if (pending == null) return@LaunchedEffect
+        if (!tabActive) {
+            memory.pendingIndex = null
+            return@LaunchedEffect
+        }
+        if (!windowFocused || blocked) return@LaunchedEffect
+        repeat(3) { withFrameNanos {} }
+        if (!windowInfo.isWindowFocused || memory.pendingIndex != pending) return@LaunchedEffect
+        if (latestShouldAutoFocus() && !latestHasFocus()) {
+            val index = pending.coerceAtMost(itemKeys.lastIndex)
+            if (index < 0 || !latestFocusItem(index, itemKeys[index])) latestFallback()
+        }
+        memory.pendingIndex = null
+    }
+}
+
 /** Reveal a lazy item before retrying; leave composition changes time to attach its target. */
 internal suspend fun FocusRequester.requestAfterScroll(
     maxFrames: Int = 30,

@@ -117,6 +117,7 @@ internal data class SearchResultsFocus(
     val memory: MutableState<Triple<FocusRequester, Int, Int>?>,
     val registerTrack: (Song, FocusRequester) -> Unit,
     val onEntryFocusChanged: (Boolean) -> Unit = {},
+    val onResultFocused: (String) -> Unit = {},
 )
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -385,6 +386,7 @@ internal fun ColumnScope.SearchResults(
                                                 if (index == 0) focus.onEntryFocusChanged(focused.isFocused)
                                                 if (focused.isFocused) {
                                                     focus.memory.value = Triple(entityFocus(entry), rowIndex, index % columns)
+                                                    focus.onResultFocused(searchEntityFocusKey(searchType, entry))
                                                 }
                                             }
                                     }).weight(1f)
@@ -561,6 +563,7 @@ internal fun ColumnScope.SearchResults(
                                         if (it.isFocused) {
                                             musicRowFocused = true
                                             focus.memory.value = Triple(rowFocus, lazyRowIdx, colIdx)
+                                            focus.onResultFocused(resultKeys[songIndex])
                                         }
                                     },
                             )
