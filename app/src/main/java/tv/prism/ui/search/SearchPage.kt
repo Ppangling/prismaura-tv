@@ -51,6 +51,7 @@ import tv.prism.ui.widgets.LocalShellTabActive
 import tv.prism.ui.widgets.rememberVerticalFocusSearch
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.requestIfAttached
+import tv.prism.ui.widgets.uniqueComposeKeys
 
 internal fun Modifier.downToSearchMiniSafely(
     mini: FocusRequester,
@@ -218,6 +219,9 @@ internal fun SearchPage(
                     mutableIntStateOf(-1)
                 }
             val currentLocalCount by rememberUpdatedState(localMusicMatches.size)
+            val displayMusicKeys = remember(displayMusicResults) {
+                uniqueComposeKeys(displayMusicResults) { it.key }
+            }
             val showMore =
                 hasMore || moreFocused || appendFromCount >= 0 || pendingAppendFocusIndex >= 0
             suspend fun focusResultAt(rawIndex: Int): Boolean {
@@ -235,7 +239,7 @@ internal fun SearchPage(
                 fun targetRequester(): FocusRequester =
                     if (searchType == "music") {
                         if (idx == 0) focus.results.requester
-                        else focus.trackFor(displayMusicResults[idx].key)
+                        else focus.trackFor(displayMusicKeys.getOrElse(idx) { displayMusicResults[idx].key })
                     } else {
                         val entry = entities[idx]
                         focus.detailFor(searchEntityFocusKey(searchType, entry))
@@ -251,7 +255,7 @@ internal fun SearchPage(
                 val target =
                     if (searchType == "music") {
                         if (last == 0) focus.results.requester
-                        else focus.trackFor(displayMusicResults[last].key)
+                        else focus.trackFor(displayMusicKeys.getOrElse(last) { displayMusicResults[last].key })
                     } else
                         entities[last].let {
                             focus.detailFor(searchEntityFocusKey(searchType, it))

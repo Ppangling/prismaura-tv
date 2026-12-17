@@ -1,11 +1,7 @@
 package tv.prism.ui.discovery
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -15,18 +11,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -34,22 +25,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -62,28 +46,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import org.json.JSONObject
-import tv.prism.sources.Plugin
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.requestKeyboardModeIfRemote
 import tv.prism.ui.widgets.ApplyPrismDialogWindow
 import tv.prism.ui.widgets.AuraIconButton
-import tv.prism.ui.widgets.AuraVisualTier
-import tv.prism.ui.widgets.ChoicePopup
-import tv.prism.ui.widgets.FocusAnchor
-import tv.prism.ui.widgets.Glyph
-import tv.prism.ui.widgets.LocalAuraMotion
-import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
-import tv.prism.ui.widgets.MusicArtwork
-import tv.prism.ui.widgets.PlatformIcon
-import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismDialog
 import tv.prism.ui.widgets.PrismInteractiveSurface
-import tv.prism.ui.widgets.RestoreFocusAfterDialog
-import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.prismDialogMotion
 import tv.prism.ui.widgets.prismOpticalSurface
 import tv.prism.ui.widgets.prismSafeDrawingPadding
@@ -186,104 +158,6 @@ internal fun groupDiscoveryTags(
         groups += DiscoverTagGroup("", remaining)
     }
     return groups
-}
-
-/**
- * Minimal inline source switcher retained for backward compatibility with callers.
- */
-@Composable
-internal fun DiscoverSourcePickerButton(
-    currentSource: Plugin?,
-    availableSources: List<Plugin>,
-    onSelectSource: (String) -> Unit,
-    modifier: Modifier = Modifier,
-    buttonModifier: Modifier = Modifier,
-    triggerAnchor: FocusAnchor = remember { FocusAnchor() },
-    upFocus: FocusRequester? = null,
-    contentDescriptionPrefix: String = "切换音源",
-) {
-    val c = LocalPrismColors.current
-    val inTouchMode = rememberInTouchMode()
-    val name = currentSource?.displayName.orEmpty()
-    if (name.isBlank()) return
-    if (availableSources.size <= 1) {
-        Text(
-            text = name,
-            color = c.muted,
-            fontSize = 13.5.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = modifier,
-        )
-        return
-    }
-
-    var open by remember { mutableStateOf(false) }
-    var anchor by remember { mutableStateOf(Rect.Zero) }
-    val tier = LocalAuraVisualTier.current
-    val motion = LocalAuraMotion.current
-    val chevDeg by animateFloatAsState(
-        if (open) 180f else 0f,
-        tween(if (tier == AuraVisualTier.Lite || !motion) 0 else 180, easing = FastOutSlowInEasing),
-        label = "discover source chev",
-    )
-
-    RestoreFocusAfterDialog(
-        open = open,
-        origin = triggerAnchor.requester,
-        fallback = { upFocus },
-        enabled = !inTouchMode,
-    )
-
-    Box(modifier.onGloballyPositioned { anchor = it.boundsInWindow() }) {
-        PrismInteractiveSurface(
-            onClick = { open = true },
-            modifier = Modifier.focusAnchor(triggerAnchor).then(buttonModifier),
-            shape = RoundedCornerShape(8.dp),
-            focusScale = 1f,
-            focusRing = c.focus,
-            revealOnFocus = false,
-            role = Role.Button,
-            contentDescription = "$contentDescriptionPrefix：$name",
-            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 4.dp),
-        ) { focused ->
-            val ink = if (focused || open) c.foreground else c.muted
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = name,
-                    color = ink,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 152.dp),
-                )
-                Glyph(
-                    "chev",
-                    Modifier.size(12.dp).graphicsLayer { rotationZ = chevDeg },
-                    ink,
-                )
-            }
-        }
-        if (open) {
-            ChoicePopup(
-                options = availableSources,
-                selectedIndex = availableSources.indexOfFirst { it.id == currentSource?.id },
-                label = { it.displayName },
-                onDismiss = { open = false },
-                onSelect = { chosen ->
-                    open = false
-                    if (chosen.id != currentSource?.id) onSelectSource(chosen.id)
-                },
-                icon = { plugin -> PlatformIcon(plugin.platform, Modifier.size(18.dp)) },
-                anchor = anchor,
-                showMissingSelectionHint = false,
-            )
-        }
-    }
 }
 
 /**
@@ -519,229 +393,6 @@ internal fun DiscoverTagsSheet(
                             }
                         }
                         Spacer(Modifier.height(4.dp))
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * Full recommendation playlist catalog sheet (retained for backward compatibility).
- */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-internal fun DiscoverCatalogSheet(
-    title: String,
-    sourceName: String,
-    recommendations: List<JSONObject>,
-    loading: Boolean,
-    hasMore: Boolean,
-    onMore: () -> Unit,
-    onOpen: (JSONObject) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val c = LocalPrismColors.current
-    val currentDismiss by rememberUpdatedState(onDismiss)
-
-    PrismDialog(onDismissRequest = onDismiss, applyEdgeInsets = false) {
-        ApplyPrismDialogWindow(dimAmount = 0.56f, blurRadius = 10)
-        val reveal by rememberPrismDialogReveal()
-        val viewport = LocalPrismViewport.current
-        val deviceProfile = LocalDeviceProfile.current
-        val inTouchMode = rememberInTouchMode()
-        val latestInTouchMode by rememberUpdatedState(inTouchMode)
-        val windowFocused = LocalWindowInfo.current.isWindowFocused
-        val inputMode = LocalInputModeManager.current
-        val view = LocalView.current
-
-        val dockRight = viewport.canDockSideSheet
-        val sheetShape = if (dockRight) {
-            RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp)
-        } else {
-            RoundedCornerShape(20.dp)
-        }
-        val firstCardFocus = remember { FocusRequester() }
-        val closeFocus = remember { FocusRequester() }
-        val listState = rememberLazyListState()
-        val compact = viewport.isCompactWidth || viewport.isShortHeight
-
-        LaunchedEffect(windowFocused, recommendations.isNotEmpty()) {
-            if (!windowFocused) return@LaunchedEffect
-            inputMode.requestKeyboardModeIfRemote(deviceProfile, view.isInTouchMode)
-            if (latestInTouchMode) return@LaunchedEffect
-            val target = if (recommendations.isNotEmpty()) firstCardFocus else closeFocus
-            repeat(8) {
-                withFrameNanos { }
-                if (runCatching { target.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
-            }
-        }
-
-        Box(Modifier.fillMaxSize()) {
-            Box(
-                Modifier
-                    .matchParentSize()
-                    .pointerInput(Unit) { detectTapGestures { currentDismiss() } },
-            )
-            val containerModifier = if (dockRight) {
-                Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxHeight()
-                    .widthIn(min = 420.dp, max = 520.dp)
-                    .fillMaxWidth(0.52f)
-            } else {
-                Modifier
-                    .align(Alignment.Center)
-                    .prismSafeDrawingPadding()
-                    .padding(horizontal = 14.dp, vertical = 14.dp)
-                    .widthIn(max = 520.dp)
-                    .fillMaxWidth()
-                    .heightIn(max = (viewport.availableHeight - 28.dp).coerceAtLeast(200.dp))
-            }
-            CompositionLocalProvider(
-                LocalBringIntoViewSpec provides rememberEdgeBringIntoViewSpec(12.dp),
-                LocalFocusRevealInScroll provides true,
-            ) {
-                Column(
-                    containerModifier
-                        .prismDialogMotion(reveal)
-                        .prismOpticalSurface(sheetShape, c, isDialog = true)
-                        .then(if (dockRight && !deviceProfile.isTv) Modifier.prismSafeDrawingPadding() else Modifier)
-                        .focusGroup()
-                        .padding(horizontal = if (compact) 16.dp else 22.dp, vertical = if (compact) 16.dp else 22.dp),
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(
-                                text = title.ifBlank { "推荐歌单" },
-                                color = c.foreground,
-                                fontFamily = FontFamily.Serif,
-                                fontSize = if (compact) 18.sp else 21.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (sourceName.isNotBlank()) {
-                                Text(
-                                    text = "$sourceName · 已加载 ${recommendations.size} 个",
-                                    color = c.muted,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        AuraIconButton("close", "关闭全部歌单", onDismiss, Modifier.focusRequester(closeFocus), size = 34.dp)
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
-                    Spacer(Modifier.height(12.dp))
-                    val columns = if (viewport.isUltraNarrowWidth) 1 else 2
-                    val rows = remember(recommendations, columns) { recommendations.chunked(columns) }
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .viewportScrollFade(listState, topFade = 12.dp, bottomFade = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(vertical = 4.dp, horizontal = 2.dp),
-                    ) {
-                        itemsIndexed(
-                            rows,
-                            key = { rowIdx, chunk -> "row:$rowIdx:${chunk.first().optString("id")}" },
-                        ) { rowIdx, chunk ->
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                chunk.forEachIndexed { colIdx, sheet ->
-                                    val globalIdx = rowIdx * columns + colIdx
-                                    val sheetTitle = editorialSheetTitle(sheet)
-                                    val sheetMeta = editorialSheetMeta(sheet, sourceName)
-                                    PrismInteractiveSurface(
-                                        onClick = {
-                                            onDismiss()
-                                            onOpen(sheet)
-                                        },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .then(if (globalIdx == 0) Modifier.focusRequester(firstCardFocus) else Modifier),
-                                        shape = RoundedCornerShape(10.dp),
-                                        focusScale = 1f,
-                                        focusRing = c.focus,
-                                        revealOnFocus = true,
-                                        backgroundColor = c.lift,
-                                        borderColor = c.line,
-                                        contentPadding = PaddingValues(10.dp),
-                                        contentAlignment = Alignment.CenterStart,
-                                    ) {
-                                        Row(
-                                            Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        ) {
-                                            Box(
-                                                Modifier
-                                                    .size(52.dp)
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .border(1.dp, c.rim, RoundedCornerShape(4.dp)),
-                                            ) {
-                                                MusicArtwork(
-                                                    title = sheetTitle,
-                                                    artwork = editorialSheetArtwork(sheet),
-                                                    modifier = Modifier.fillMaxSize(),
-                                                    sampleSize = 180,
-                                                    contentDescription = null,
-                                                )
-                                            }
-                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                Text(
-                                                    text = sheetTitle,
-                                                    color = c.foreground,
-                                                    fontSize = 14.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                                if (sheetMeta.isNotBlank()) {
-                                                    Text(
-                                                        text = sheetMeta,
-                                                        color = c.muted,
-                                                        fontSize = 11.5.sp,
-                                                        fontWeight = FontWeight.Medium,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                repeat(columns - chunk.size) { Spacer(Modifier.weight(1f)) }
-                            }
-                        }
-                        if (hasMore || loading) {
-                            item(key = "catalog-more") {
-                                Box(
-                                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    PrismAction(
-                                        label = if (loading) "正在加载…" else "更多歌单",
-                                        onClick = { if (!loading && hasMore) onMore() },
-                                        enabled = !loading && hasMore,
-                                        trailingIcon = if (loading) null else "chevR",
-                                        compact = compact,
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
             }

@@ -4,10 +4,7 @@ import android.os.SystemClock
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
@@ -31,7 +28,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -44,7 +40,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -65,104 +60,6 @@ import tv.prism.sources.PluginAccountInfo
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.currentPrismViewport
 import tv.prism.ui.widgets.*
-
-/* Room-04 underline category tab aligned with lib.css / albums4.png / p2.png:
-   clean label (plus optional leading icon for 云端, hidden on compact phone width),
-   subtle lift surface on focus, and crisp bottom accent bar when active. */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-internal fun PrismLibraryTab(
-    label: String,
-    count: Int = 0,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    leadingIcon: String? = null,
-    showNoticeDot: Boolean = false,
-    onLongPress: (() -> Unit)? = null,
-) {
-    val c = LocalPrismColors.current
-    val viewport = currentPrismViewport()
-    val compactTab = viewport.isTightBody
-    val hideIcon = viewport.isCompactWidth
-    val tabBringIntoView = remember { BringIntoViewRequester() }
-    LaunchedEffect(selected) {
-        if (selected) {
-            withFrameNanos { }
-            runCatching { tabBringIntoView.bringIntoView() }
-        }
-    }
-    val tabShape = RoundedCornerShape(10.dp)
-    PrismInteractiveSurface(
-        onClick = onClick,
-        modifier = modifier.bringIntoViewRequester(tabBringIntoView),
-        shape = tabShape,
-        selected = selected,
-        focusScale = 1f,
-        focusRing = c.focus,
-        revealOnFocus = true,
-        role = Role.Button,
-        onLongPress = onLongPress,
-        contentPadding = PaddingValues(
-            horizontal = if (compactTab) 7.dp else 10.dp,
-            vertical = if (compactTab) 5.dp else 6.dp,
-        ),
-    ) { focused ->
-        val labelColor = when {
-            selected -> c.accent
-            focused -> c.foreground
-            else -> c.muted
-        }
-        Column(
-            modifier = if (focused && !selected) {
-                Modifier.clip(RoundedCornerShape(8.dp))
-                    .background(c.lift)
-                    .padding(horizontal = 2.dp)
-            } else {
-                Modifier
-            },
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (compactTab) 4.dp else 6.dp),
-            ) {
-                if (leadingIcon != null && !hideIcon) {
-                    Glyph(leadingIcon, Modifier.size(if (compactTab) 14.dp else 16.dp), labelColor)
-                }
-                Text(
-                    label,
-                    color = labelColor,
-                    fontSize = if (compactTab) 14.sp else 15.5.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                )
-                if (count > 0) {
-                    Text(
-                        "$count",
-                        color = if (selected) c.accent else c.muted.copy(alpha = .76f),
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                    )
-                } else if (showNoticeDot) {
-                    Box(
-                        Modifier.size(5.dp).background(
-                            c.accent.copy(alpha = if (selected) .92f else .68f),
-                            CircleShape,
-                        ),
-                    )
-                }
-            }
-            Spacer(Modifier.height(if (compactTab) 4.dp else 5.dp))
-            Box(
-                Modifier.width(if (compactTab) 16.dp else 20.dp)
-                    .height(2.5.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (selected) c.accent else Color.Transparent),
-            )
-        }
-    }
-}
 
 internal enum class LibraryActionStyle {
     Primary,
@@ -283,95 +180,6 @@ internal fun LibraryToolbarAction(
     }
 }
 
-/**
- * Single-pass adaptive toolbar layout that keeps category tabs and contextual actions on one row
- * whenever they fit with at least [minGap] breathing room, and automatically drops the actions
- * onto a right-aligned second row if narrow viewports or large font scales would otherwise squeeze
- * or clip any button. Each slot is composed once so [FocusRequester] attachments never duplicate.
- */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
-@Composable
-internal fun AdaptiveLibraryToolbar(
-    tabs: @Composable RowScope.() -> Unit,
-    actions: @Composable FlowRowScope.() -> Unit,
-    onTabsFocusCleared: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val c = LocalPrismColors.current
-    val viewport = currentPrismViewport()
-    val tabsScrollState = rememberScrollState()
-    val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
-    Column(modifier.fillMaxWidth()) {
-        Layout(
-            modifier = Modifier.fillMaxWidth(),
-            content = {
-                CompositionLocalProvider(
-                    LocalBringIntoViewSpec provides revealSpec,
-                    LocalFocusRevealInScroll provides true,
-                ) {
-                    Row(
-                        Modifier.onFocusChanged { if (!it.hasFocus) onTabsFocusCleared() }
-                            .horizontalScroll(tabsScrollState),
-                        verticalAlignment = Alignment.CenterVertically,
-                        content = tabs,
-                    )
-                }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    content = actions,
-                )
-            },
-        ) { measurables, constraints ->
-            val padX = 4.dp.roundToPx()
-            val padY = 4.dp.roundToPx()
-            val minGap = 20.dp.roundToPx()
-            val stackedGap = 10.dp.roundToPx()
-            val innerMaxWidth = (constraints.maxWidth - padX * 2).coerceAtLeast(0)
-
-            val actionsPlaceable = measurables[1].measure(
-                Constraints(minWidth = 0, maxWidth = innerMaxWidth, minHeight = 0, maxHeight = Constraints.Infinity)
-            )
-            val hasActions = actionsPlaceable.width > 0 && actionsPlaceable.height > 0
-            val tabsNaturalWidth = measurables[0].maxIntrinsicWidth(Constraints.Infinity)
-            val remainingForTabs = innerMaxWidth - (if (hasActions) minGap + actionsPlaceable.width else 0)
-            val singleRow = !hasActions || (remainingForTabs > 0 && tabsNaturalWidth <= remainingForTabs)
-
-            if (singleRow) {
-                val tabsMaxWidth = if (hasActions) remainingForTabs else innerMaxWidth
-                val tabsPlaceable = measurables[0].measure(
-                    Constraints(minWidth = 0, maxWidth = tabsMaxWidth, minHeight = 0, maxHeight = Constraints.Infinity)
-                )
-                val contentHeight = maxOf(tabsPlaceable.height, actionsPlaceable.height)
-                val totalHeight = contentHeight + padY * 2
-                layout(constraints.maxWidth, totalHeight) {
-                    tabsPlaceable.placeRelative(padX, padY + (contentHeight - tabsPlaceable.height) / 2)
-                    if (hasActions) {
-                        actionsPlaceable.placeRelative(
-                            constraints.maxWidth - padX - actionsPlaceable.width,
-                            padY + (contentHeight - actionsPlaceable.height) / 2,
-                        )
-                    }
-                }
-            } else {
-                val tabsPlaceable = measurables[0].measure(
-                    Constraints(minWidth = 0, maxWidth = innerMaxWidth, minHeight = 0, maxHeight = Constraints.Infinity)
-                )
-                val totalHeight = tabsPlaceable.height + stackedGap + actionsPlaceable.height + padY * 2
-                layout(constraints.maxWidth, totalHeight) {
-                    tabsPlaceable.placeRelative(padX, padY)
-                    actionsPlaceable.placeRelative(
-                        constraints.maxWidth - padX - actionsPlaceable.width,
-                        padY + tabsPlaceable.height + stackedGap,
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.height(if (viewport.isShortHeight) 6.dp else 10.dp))
-        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
-    }
-}
-
 private fun Plugin.hasDistinctPlatformIcon(): Boolean =
     platform != MusicPlatform.OTHER &&
         platform != MusicPlatform.AGGREGATE &&
@@ -466,7 +274,7 @@ internal fun ColumnScope.LibraryCloudLoginPrompt(
             Modifier.weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(vertical = 10.dp),
+                .padding(top = 10.dp, bottom = maxOf(10.dp, LocalMiniPlayerClearance.current)),
             contentAlignment = Alignment.Center,
         ) {
             Column(
@@ -890,7 +698,9 @@ internal fun LibrarySectionHeader(
     val viewport = currentPrismViewport()
     val isTv = LocalDeviceProfile.current.isTv
     val compact = viewport.isCompactWidth
-    val stack = viewport.isUltraTightBody || (viewport.isCompactBody && viewport.isLargeFont)
+    val stack = viewport.isUltraTightBody ||
+        (viewport.isCompactBody && viewport.isLargeFont) ||
+        (leadingTrigger != null && viewport.pageBodyWidth < 460.dp)
 
     if (stack) {
         Column(
@@ -925,7 +735,10 @@ internal fun LibrarySectionHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            Box(
+                Modifier.weight(1f).widthIn(min = if (leadingTrigger != null) 96.dp else 72.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
                 if (leadingTrigger != null) {
                     leadingTrigger()
                 } else if (title.isNotBlank()) {

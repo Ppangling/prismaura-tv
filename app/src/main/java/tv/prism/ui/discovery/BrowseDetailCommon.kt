@@ -82,6 +82,7 @@ import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.CARD_FOCUS_SCALE
 import tv.prism.ui.widgets.CoverArt
+import tv.prism.ui.widgets.FavoriteHeartBadge
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalAuraVisualTier
@@ -91,6 +92,8 @@ import tv.prism.ui.widgets.NowPlayingBars
 import tv.prism.ui.widgets.PrismInteractiveSurface
 import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.coverRequest
+import tv.prism.ui.widgets.favoriteHeartBurst
+import tv.prism.ui.widgets.favoriteHeartScale
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.focusedMarquee
 import tv.prism.ui.widgets.isValidArtworkUrl
@@ -98,6 +101,7 @@ import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.pointerTapWithPress
 import tv.prism.ui.widgets.rememberCoverArtworkSource
 import tv.prism.ui.widgets.rememberDelayedFocusHint
+import tv.prism.ui.widgets.rememberFavoriteHeartMotion
 import tv.prism.ui.widgets.rememberSkeletonPulse
 import tv.prism.ui.widgets.rememberVisualFocusActive
 import tv.prism.ui.widgets.rememberVisualHoverActive
@@ -668,10 +672,17 @@ internal fun DetailCircleIconAction(
     val interaction = remember { MutableInteractionSource() }
     val rawHovered by interaction.collectIsHoveredAsState()
     val hovered = rememberVisualHoverActive(rawHovered)
+    val heartMotion = rememberFavoriteHeartMotion(icon)
 
     PrismInteractiveSurface(
-        onClick = onClick,
-        modifier = modifier.size(buttonSize).hoverable(interaction),
+        onClick = {
+            heartMotion?.onUserToggle()
+            onClick()
+        },
+        modifier = modifier
+            .size(buttonSize)
+            .favoriteHeartBurst(heartMotion, accentColor = c.accent)
+            .hoverable(interaction),
         shape = CircleShape,
         enabled = enabled,
         selected = active,
@@ -691,7 +702,13 @@ internal fun DetailCircleIconAction(
             Modifier.size(buttonSize).background(if (focused) c.lift else Color.Transparent, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Glyph(icon, Modifier.size(if (compact) 18.dp else 19.dp), tint)
+            Glyph(
+                icon,
+                Modifier
+                    .size(if (compact) 18.dp else 19.dp)
+                    .favoriteHeartScale(heartMotion),
+                tint,
+            )
         }
     }
 }
@@ -817,9 +834,12 @@ internal fun DetailEditorialTrackRow(
                 }
             }
             if (current) NowPlayingBars(c.accent, height = 13.dp, barWidth = 2.5.dp)
-            if (favorite) {
-                Glyph("heartFilled", Modifier.size(13.5.dp).semantics { contentDescription = "已收藏" }, c.accent)
-            }
+            FavoriteHeartBadge(
+                favorite = favorite,
+                itemKey = song.key,
+                color = c.accent,
+                size = 13.5.dp,
+            )
             if (showTvLongPressCue) {
                 Text(
                     text = "长按更多",

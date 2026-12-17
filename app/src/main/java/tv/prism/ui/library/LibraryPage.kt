@@ -477,9 +477,19 @@ internal fun LibraryPage(
         focus.empty.attached -> focus.empty
         else -> null
     }
+    val playlistCollectionId = selectedPlaylist?.let { "playlist:${it.id}" }
+    val playlistResumeIndex = if (selectedPlaylist != null && playlistCollectionId != null) {
+        actions.resolveCollectionResume?.invoke(playlistCollectionId, selectedPlaylist.songs)
+    } else null
+    val playlistResumable = selectedPlaylist != null && !filterActive && term.isBlank() &&
+        playlistResumeIndex != null && playlistResumeIndex > 0 && actions.playCollectionAt != null
+    val playlistPlayableCount = if (filterActive && term.isNotBlank()) (matches?.size ?: 0) else songs.size
+    val playlistCanPlayNow = selectedPlaylist != null && !filterPending && playlistPlayableCount > 0
     val playlistShortHeader = selectedPlaylist != null && viewport.isShortHeight
     val playlistHeaderStacked = viewport.isCompactBody ||
-        (viewport.isLargeFont && !(playlistShortHeader && viewport.isExpandedWidth))
+        (viewport.isLargeFont && !(playlistShortHeader && viewport.isExpandedWidth)) ||
+        (playlistResumable && canFind && viewport.pageBodyWidth < 760.dp) ||
+        (!libraryManage && playlistCanPlayNow && canFind && viewport.pageBodyWidth < 620.dp)
     val backAboveHeaderActions = selectedPlaylist != null && !deviceProfile.isTv &&
         (!playlistShortHeader || playlistHeaderStacked)
     val headerEdges = Modifier
@@ -538,142 +548,43 @@ internal fun LibraryPage(
     } else null
 
     val renderNonCloudHeaderActions: @Composable FlowRowScope.() -> Unit = {
-        if (libraryManage) {
-            LibraryToolbarAction(
-                if (allChosen) "取消全选" else "全选",
-                {
-                    libraryViewModel.select(
-                        if (allChosen) emptySet() else manageTargets.toSet()
-                    )
-                },
-                Modifier.focusAnchor(selectAllFocus)
-                    .then(headerEdges)
-                    .focusProperties {
-                        left = leftRailAnchor?.takeIf { it.attached }?.requester
-                            ?: activeRailAnchor.takeIf { !useSideRail && it.attached }?.requester
-                            ?: FocusRequester.Cancel
-                    }
-                    .onFocusChanged { if (it.isFocused) recordContentFocus(selectAllFocus.requester) },
-            )
-            LibraryToolbarAction(
-                if (librarySelected.isNotEmpty()) "$batchVerb ${librarySelected.size} $batchUnit" else batchVerb,
-                { actions.confirmSelection() },
-                modifier = Modifier.focusAnchor(focus.batchConfirm)
-                    .then(headerEdges)
-                    .onFocusChanged { if (it.isFocused) recordContentFocus(focus.batchConfirm.requester) },
-                style = if (librarySelected.isNotEmpty()) LibraryActionStyle.Primary else LibraryActionStyle.Standard,
-                enabled = librarySelected.isNotEmpty(),
-                destructive = true,
-            )
-            LibraryToolbarAction(
-                "退出管理",
-                { actions.exitManage() },
-                Modifier.focusAnchor(focus.header)
-                    .then(headerEdges)
-                    .focusProperties { right = FocusRequester.Cancel }
-                    .onFocusChanged { if (it.isFocused) recordContentFocus(focus.header.requester) },
-                style = LibraryActionStyle.Quiet,
-            )
-        } else {
-            val leftmostHeaderLeft = leftRailAnchor?.takeIf { it.attached }?.requester
-                ?: activeRailAnchor.takeIf { !useSideRail && it.attached }?.requester
-                ?: FocusRequester.Cancel
-
-            if (canCreatePlaylist) {
-                LibraryToolbarAction(
-                    "新建歌单",
-                    { actions.createPlaylist?.invoke(createPlaylistFocus.requester) },
-                    Modifier.focusAnchor(createPlaylistFocus)
-                        .then(headerEdges)
-                        .focusProperties {
-                            left = leftmostHeaderLeft
-                            right = when {
-                                canImport && focus.importPlaylist.attached -> focus.importPlaylist.requester
-                                canFind && filterButton.attached -> filterButton.requester
-                                canManage && focus.header.attached -> focus.header.requester
-                                else -> FocusRequester.Cancel
-                            }
-                        }
-                        .onFocusChanged { if (it.isFocused) recordContentFocus(createPlaylistFocus.requester) },
-                    style = LibraryActionStyle.Standard,
-                    icon = "plus",
-                )
-            }
-            if (canImport) {
-                LibraryToolbarAction(
-                    "导入歌单",
-                    { actions.importPlaylist(focus.importPlaylist.requester) },
-                    headerEdges
-                        .focusAnchor(focus.importPlaylist)
-                        .focusProperties {
-                            left = if (canCreatePlaylist && createPlaylistFocus.attached) {
-                                createPlaylistFocus.requester
-                            } else {
-                                leftmostHeaderLeft
-                            }
-                            right = when {
-                                canFind && filterButton.attached -> filterButton.requester
-                                canManage && focus.header.attached -> focus.header.requester
-                                else -> FocusRequester.Cancel
-                            }
-                        }
-                        .onFocusChanged { if (it.isFocused) recordContentFocus(focus.importPlaylist.requester) },
-                    style = LibraryActionStyle.AccentSoft,
-                    enabled = true,
-                    icon = "import",
-                )
-            }
-            if (canFind) {
-                LibraryToolbarAction(
-                    if (filterActive) "收起查找" else findLabel,
-                    { if (filterActive) closeFilter() else findingSong = true },
-                    Modifier.focusAnchor(filterButton)
-                        .focusProperties {
-                            left = when {
-                                canImport && focus.importPlaylist.attached -> focus.importPlaylist.requester
-                                canCreatePlaylist && createPlaylistFocus.attached -> createPlaylistFocus.requester
-                                else -> leftmostHeaderLeft
-                            }
-                            right = if (canManage && focus.header.attached) {
-                                focus.header.requester
-                            } else {
-                                FocusRequester.Cancel
-                            }
-                        }
-                        .then(headerEdges)
-                        .onFocusChanged { if (it.isFocused) recordContentFocus(filterButton.requester) },
-                    active = filterActive,
-                    icon = if (filterActive) "close" else "search",
-                )
-            }
-            if (canManage) {
-                LibraryToolbarAction(
-                    "管理",
-                    { actions.enterManage() },
-                    Modifier.focusAnchor(focus.header)
-                        .then(headerEdges)
-                        .focusProperties {
-                            right = FocusRequester.Cancel
-                            left = when {
-                                canFind && filterButton.attached -> filterButton.requester
-                                canImport && focus.importPlaylist.attached -> focus.importPlaylist.requester
-                                canCreatePlaylist && createPlaylistFocus.attached -> createPlaylistFocus.requester
-                                else -> leftmostHeaderLeft
-                            }
-                        }
-                        .onFocusChanged { if (it.isFocused) recordContentFocus(focus.header.requester) },
-                    style = LibraryActionStyle.Standard,
-                    enabled = true,
-                    icon = "checklist",
-                )
-            }
-        }
+        LibraryNonCloudHeaderActions(
+            libraryManage = libraryManage,
+            allChosen = allChosen,
+            selectedCount = librarySelected.size,
+            batchVerb = batchVerb,
+            batchUnit = batchUnit,
+            canCreatePlaylist = canCreatePlaylist,
+            canImport = canImport,
+            canFind = canFind,
+            canManage = canManage,
+            filterActive = filterActive,
+            findLabel = findLabel,
+            useSideRail = useSideRail,
+            leftRailAnchor = leftRailAnchor,
+            activeRailAnchor = activeRailAnchor,
+            headerEdges = headerEdges,
+            selectAllFocus = selectAllFocus,
+            batchConfirmFocus = focus.batchConfirm,
+            headerFocus = focus.header,
+            createPlaylistFocus = createPlaylistFocus,
+            importPlaylistFocus = focus.importPlaylist,
+            filterButtonFocus = filterButton,
+            onToggleSelectAll = {
+                libraryViewModel.select(if (allChosen) emptySet() else manageTargets.toSet())
+            },
+            onConfirmSelection = actions.confirmSelection,
+            onExitManage = actions.exitManage,
+            onCreatePlaylist = actions.createPlaylist,
+            onImportPlaylist = actions.importPlaylist,
+            onToggleFind = { if (filterActive) closeFilter() else findingSong = true },
+            onEnterManage = actions.enterManage,
+            onRecordFocus = recordContentFocus,
+        )
     }
 
     val renderMainPane: @Composable ColumnScope.() -> Unit = {
         if (selectedPlaylist != null) {
-            val playlistCollectionId = "playlist:${selectedPlaylist.id}"
-            val playlistResumeIndex = actions.resolveCollectionResume?.invoke(playlistCollectionId, selectedPlaylist.songs)
             LibraryPlaylistDetailHeader(
                 selectedPlaylist = selectedPlaylist,
                 listName = sectionTitle,
@@ -707,7 +618,7 @@ internal fun LibraryPage(
                 onPlayAll = {
                     val list = matches.orEmpty()
                     val playFrom = actions.playCollectionAt
-                    if (!filterActive && term.isBlank() && playFrom != null) {
+                    if (!filterActive && term.isBlank() && playFrom != null && playlistCollectionId != null) {
                         playFrom(list, 0, playlistCollectionId)
                     } else {
                         actions.playAll(list)
@@ -715,7 +626,9 @@ internal fun LibraryPage(
                 },
                 resumeIndex = playlistResumeIndex,
                 onResumeFrom = actions.playCollectionAt?.let { playFrom ->
-                    { startIdx -> playFrom(selectedPlaylist.songs, startIdx, playlistCollectionId) }
+                    playlistCollectionId?.let { cid ->
+                        { startIdx -> playFrom(selectedPlaylist.songs, startIdx, cid) }
+                    }
                 },
                 onToggleFind = { if (filterActive) closeFilter() else findingSong = true },
                 onEnterManage = actions.enterManage,
@@ -763,70 +676,25 @@ internal fun LibraryPage(
         }
 
         if (showTrackQuickPlay) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 6.dp, end = 4.dp, top = 2.dp, bottom = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                LibraryToolbarAction(
-                    label = "播放全部",
-                    onClick = { actions.playAll(matches) },
-                    modifier = Modifier
-                        .focusAnchor(focus.playAll)
-                        .downToListOrMini(
-                            hasContent = hasListContent,
-                            contentAttached = focus.content.attached,
-                            onFocusContent = ::focusListContent,
-                            mini = focus.mini,
-                        )
-                        .focusProperties {
-                            left = leftRailAnchor?.takeIf { it.attached }?.requester ?: FocusRequester.Cancel
-                            right = if (matches.size > 1 && shuffleFocus.attached) shuffleFocus.requester else FocusRequester.Cancel
-                            up = when {
-                                filterActive && filterInput.attached -> filterInput.requester
-                                firstHeaderAction?.attached == true -> firstHeaderAction.requester
-                                !useSideRail && activeRailAnchor.attached -> activeRailAnchor.requester
-                                else -> focus.nav
-                            }
-                            if (focus.content.attached) down = focus.content.requester
-                        }
-                        .onFocusChanged { if (it.isFocused) recordContentFocus(focus.playAll.requester) },
-                    style = LibraryActionStyle.Standard,
-                    icon = "playOutline",
-                )
-                if (matches.size > 1) {
-                    LibraryToolbarAction(
-                        label = "随机播放",
-                        onClick = {
-                            actions.playShuffle?.invoke(matches) ?: actions.playAll(matches.shuffled())
-                        },
-                        modifier = Modifier
-                            .focusAnchor(shuffleFocus)
-                            .downToListOrMini(
-                                hasContent = hasListContent,
-                                contentAttached = focus.content.attached,
-                                onFocusContent = ::focusListContent,
-                                mini = focus.mini,
-                            )
-                            .focusProperties {
-                                left = if (focus.playAll.attached) focus.playAll.requester else FocusRequester.Cancel
-                                right = FocusRequester.Cancel
-                                up = when {
-                                    filterActive && filterInput.attached -> filterInput.requester
-                                    firstHeaderAction?.attached == true -> firstHeaderAction.requester
-                                    !useSideRail && activeRailAnchor.attached -> activeRailAnchor.requester
-                                    else -> focus.nav
-                                }
-                                if (focus.content.attached) down = focus.content.requester
-                            }
-                            .onFocusChanged { if (it.isFocused) recordContentFocus(shuffleFocus.requester) },
-                        style = LibraryActionStyle.Quiet,
-                        icon = "shuffle",
-                    )
-                }
-            }
+            LibraryTrackQuickPlayBar(
+                matches = matches.orEmpty(),
+                hasListContent = hasListContent,
+                filterActive = filterActive,
+                useSideRail = useSideRail,
+                leftRailAnchor = leftRailAnchor,
+                activeRailAnchor = activeRailAnchor,
+                firstHeaderAction = firstHeaderAction,
+                filterInput = filterInput,
+                playAllFocus = focus.playAll,
+                shuffleFocus = shuffleFocus,
+                contentFocus = focus.content,
+                navFocus = focus.nav,
+                miniFocus = focus.mini,
+                onFocusContent = ::focusListContent,
+                onPlayAll = actions.playAll,
+                onPlayShuffle = actions.playShuffle,
+                onRecordFocus = recordContentFocus,
+            )
         }
 
         if (filterEmpty || filterPending) {

@@ -254,7 +254,13 @@ internal fun ColumnScope.LibraryTrackList(
                 LocalBringIntoViewSpec provides revealSpec,
                 LocalFocusRevealInScroll provides true,
             ) {
-                Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = LocalMiniPlayerClearance.current),
+                ) {
                     PrismEmptyState(
                         hint = emptyMessage,
                         action = emptyActionLabel,

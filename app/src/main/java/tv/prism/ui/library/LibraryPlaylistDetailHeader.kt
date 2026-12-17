@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,23 +64,28 @@ internal fun LibraryPlaylistDetailHeader(
     val c = LocalPrismColors.current
     val viewport = LocalPrismViewport.current
     val shortHeight = viewport.isShortHeight
-    val mergedBack = shortHeight && !isTv
-    val inlineBack = mergedBack && !stackHeader
     val detailCanAct = manageTargetsCount > 0
     val filteringResults = filterActive && filterTerm.isNotBlank()
     val playableCount = if (filteringResults) (filteredSongsCount ?: 0) else songsCount
     val canPlayNow = !filterPending && playableCount > 0
     val resumable = !filteringResults && resumeIndex != null && resumeIndex > 0 && onResumeFrom != null
+    val effectiveStackHeader = stackHeader ||
+        (resumable && canFind && viewport.pageBodyWidth < 760.dp) ||
+        (!libraryManage && canPlayNow && canFind && viewport.pageBodyWidth < 620.dp)
+    val mergedBack = shortHeight && !isTv
+    val inlineBack = mergedBack && !effectiveStackHeader
     val playAllLabel = when {
         filteringResults -> "播放结果 · $playableCount 首"
         resumable -> "继续播放 · 第 ${resumeIndex!! + 1} 首"
         else -> "播放全部"
     }
     val showEmptyBackAction = !detailCanAct && !mergedBack
+    val manageFocus = remember { FocusAnchor() }
     val firstActionAnchor = when {
         libraryManage -> selectAllFocus
-        detailCanAct -> headerFocus
+        canPlayNow -> headerFocus
         canFind -> filterButtonFocus
+        detailCanAct -> manageFocus
         showEmptyBackAction -> headerFocus
         else -> null
     }
@@ -223,18 +229,19 @@ internal fun LibraryPlaylistDetailHeader(
                 style = LibraryActionStyle.Quiet,
             )
         } else {
+            val leftBackEdge = Modifier.focusProperties {
+                left = if ((!shortHeight || inlineBack) && !isTv && backFocus.attached) {
+                    backFocus.requester
+                } else {
+                    FocusRequester.Cancel
+                }
+            }
             LibraryToolbarAction(
                 playAllLabel,
                 if (resumable) ({ onResumeFrom!!.invoke(resumeIndex!!) }) else onPlayAll,
                 headerEdges.then(
                     if (canPlayNow) {
-                        Modifier.focusAnchor(headerFocus).focusProperties {
-                            left = if ((!shortHeight || inlineBack) && !isTv && backFocus.attached) {
-                                backFocus.requester
-                            } else {
-                                FocusRequester.Cancel
-                            }
-                        }
+                        Modifier.focusAnchor(headerFocus).then(leftBackEdge)
                     } else Modifier
                 ),
                 style = if (resumable) LibraryActionStyle.Primary else LibraryActionStyle.Standard,
@@ -255,6 +262,7 @@ internal fun LibraryPlaylistDetailHeader(
                     if (filterActive) "收起查找" else findLabel,
                     onToggleFind,
                     Modifier.focusAnchor(filterButtonFocus)
+                        .then(if (!canPlayNow) leftBackEdge else Modifier)
                         .focusProperties { if (filterInputFocus.attached) down = filterInputFocus.requester }
                         .then(headerEdges),
                     active = filterActive,
@@ -264,7 +272,10 @@ internal fun LibraryPlaylistDetailHeader(
             LibraryToolbarAction(
                 "管理",
                 onEnterManage,
-                headerEdges,
+                Modifier
+                    .then(if (detailCanAct) Modifier.focusAnchor(manageFocus) else Modifier)
+                    .then(if (!canPlayNow && !canFind && detailCanAct) leftBackEdge else Modifier)
+                    .then(headerEdges),
                 style = LibraryActionStyle.Standard,
                 enabled = detailCanAct,
                 icon = "checklist",
@@ -273,13 +284,15 @@ internal fun LibraryPlaylistDetailHeader(
                 LibraryToolbarAction(
                     "返回歌单",
                     onClosePlaylist,
-                    Modifier.focusAnchor(headerFocus).then(headerEdges),
+                    Modifier.focusAnchor(headerFocus)
+                        .then(if (!canPlayNow && !canFind && !detailCanAct) leftBackEdge else Modifier)
+                        .then(headerEdges),
                 )
             }
         }
     }
     Column(Modifier.fillMaxWidth()) {
-        if (stackHeader) {
+        if (effectiveStackHeader) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (shortHeight) 6.dp else 10.dp)) {
                 infoContent(Modifier.fillMaxWidth())
                 FlowRow(

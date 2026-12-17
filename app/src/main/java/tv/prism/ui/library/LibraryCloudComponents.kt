@@ -1,11 +1,8 @@
 package tv.prism.ui.library
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,20 +18,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -48,7 +38,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.key.Key
@@ -69,9 +58,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import java.util.Calendar
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 import tv.prism.sources.AccountEntitlementStatus
 import tv.prism.sources.AccountFeedEntryEligibility
 import tv.prism.sources.AccountFeedType
@@ -85,24 +71,18 @@ import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.widgets.AuraIconButton
 import tv.prism.ui.widgets.FocusAnchor
 import tv.prism.ui.widgets.Glyph
-import tv.prism.ui.widgets.LocalFocusRevealInScroll
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.MusicArtwork
 import tv.prism.ui.widgets.PlatformIcon
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismEmptyState
-import tv.prism.ui.widgets.artworkMonogramInitial
 import tv.prism.ui.widgets.auraFocus
-import tv.prism.ui.widgets.downTo
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.focusedMarquee
-import tv.prism.ui.widgets.horizontalStripWheelScroll
 import tv.prism.ui.widgets.isValidArtworkUrl
 import tv.prism.ui.widgets.keepFocusVisible
-import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberVisualFocusActive
 import tv.prism.ui.widgets.tvClickable
-import tv.prism.ui.widgets.upTo
 
 internal fun accountBadgeText(info: PluginAccountInfo?): String {
     if (info == null) return ""
@@ -128,346 +108,6 @@ internal fun todayCalendarBadge(): Pair<String, String> {
         else -> "周六"
     }
     return day to weekday
-}
-
-@Composable
-internal fun CloudSunIcon(color: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val s = size.minDimension
-        val w = 1.5.dp.toPx()
-        val c = Offset(size.width / 2f, size.height / 2f)
-        drawCircle(color, radius = s * .21f, center = c, style = Stroke(w))
-        for (i in 0 until 8) {
-            val rad = i * PI / 4.0
-            val dx = cos(rad).toFloat()
-            val dy = sin(rad).toFloat()
-            drawLine(
-                color = color,
-                start = Offset(c.x + dx * s * .33f, c.y + dy * s * .33f),
-                end = Offset(c.x + dx * s * .44f, c.y + dy * s * .44f),
-                strokeWidth = w,
-                cap = StrokeCap.Round,
-            )
-        }
-    }
-}
-
-private val CloudAvatarPalettes = listOf(
-    Color(0xFFE7B38B) to Color(0xFF874350),
-    Color(0xFF7693CF) to Color(0xFF3B4366),
-    Color(0xFF78A89B) to Color(0xFF355450),
-)
-
-@Composable
-private fun CloudAccountAvatar(
-    title: String,
-    avatarUrl: String,
-    index: Int,
-    size: Dp = 38.dp,
-) {
-    val trimmedUrl = avatarUrl.trim()
-    if (isValidArtworkUrl(trimmedUrl)) {
-        Box(Modifier.size(size).clip(CircleShape)) {
-            MusicArtwork(
-                title = title,
-                artwork = trimmedUrl,
-                modifier = Modifier.fillMaxSize(),
-                sampleSize = 128,
-                circular = true,
-            )
-        }
-    } else {
-        val (topColor, bottomColor) = CloudAvatarPalettes[index.mod(CloudAvatarPalettes.size)]
-        val initial = remember(title) { artworkMonogramInitial(title) }
-        Box(
-            Modifier
-                .size(size)
-                .clip(CircleShape)
-                .background(Brush.linearGradient(listOf(topColor, bottomColor))),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                initial,
-                color = Color(0xFFFFF2DF),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-            )
-        }
-    }
-}
-
-@Composable
-private fun LibraryCloudProfileCard(
-    plugin: Plugin,
-    accountInfo: PluginAccountInfo?,
-    index: Int,
-    isSelected: Boolean,
-    interactive: Boolean,
-    onClick: (() -> Unit)?,
-    modifier: Modifier = Modifier,
-) {
-    val c = LocalPrismColors.current
-    val compact = LocalPrismViewport.current.isTightBody
-    val shape = RoundedCornerShape(14.dp)
-    val nickname = accountInfo?.profile?.nickname?.trim().orEmpty()
-    val avatarUrl = accountInfo?.profile?.avatar?.trim().orEmpty()
-    val badge = remember(accountInfo) { accountBadgeText(accountInfo) }
-    val primaryLabel = nickname.ifBlank { plugin.displayName }
-    val secondaryLabel = remember(nickname, plugin.displayName, badge) {
-        if (nickname.isNotBlank()) {
-            listOf(plugin.displayName, badge).filter { it.isNotBlank() }.joinToString(" · ")
-        } else {
-            badge.ifBlank { "已登录" }
-        }
-    }
-    val chosenBrush = remember(c) {
-        Brush.linearGradient(
-            listOf(
-                c.accent.copy(alpha = if (c.isLight) .14f else .20f),
-                c.accent.copy(alpha = if (c.isLight) .04f else .05f),
-            ),
-        )
-    }
-    val chosenBorder = c.accent.copy(alpha = if (c.isLight) .48f else .42f)
-
-    Row(
-        modifier
-            .heightIn(min = if (compact) 58.dp else 64.dp)
-            .then(
-                if (interactive) {
-                    Modifier.keepFocusVisible()
-                        .auraFocus(shape, scale = 1f, ring = c.focus)
-                } else Modifier,
-            )
-            .clip(shape)
-            .then(
-                if (isSelected) {
-                    Modifier.background(chosenBrush).border(1.dp, chosenBorder, shape)
-                } else {
-                    Modifier.background(c.lift)
-                },
-            )
-            .then(
-                if (interactive && onClick != null) {
-                    Modifier.semantics { selected = isSelected }
-                        .tvClickable(onClick = onClick, role = Role.Button)
-                } else Modifier,
-            )
-            .padding(
-                horizontal = if (compact) 12.dp else 14.dp,
-                vertical = if (compact) 10.dp else 12.dp,
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp),
-    ) {
-        CloudAccountAvatar(
-            title = primaryLabel,
-            avatarUrl = avatarUrl,
-            index = index,
-            size = if (compact) 34.dp else 38.dp,
-        )
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                primaryLabel,
-                color = c.foreground,
-                fontSize = if (compact) 14.sp else 14.5.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                secondaryLabel,
-                color = c.muted,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (isSelected) {
-            Glyph("check", Modifier.size(16.dp), c.accent)
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-internal fun LibraryCloudSourceStrip(
-    readyPlugins: List<Plugin>,
-    accountInfos: Map<String, PluginAccountInfo>,
-    selectedPluginId: String,
-    sourceFocuses: Map<String, FocusAnchor>,
-    entryFocus: FocusAnchor,
-    tabFocus: FocusAnchor,
-    firstRecFocus: FocusAnchor,
-    firstPlaylistFocus: FocusAnchor,
-    playlistRetryFocus: FocusAnchor,
-    moreFocus: FocusAnchor,
-    sourceBarFocused: Boolean,
-    onSourceBarFocusChanged: (Boolean) -> Unit,
-    onPillFocused: (FocusRequester) -> Unit,
-    onDownFromPill: () -> Boolean,
-    onSelectSource: (String) -> Unit,
-) {
-    val viewport = LocalPrismViewport.current
-    val scope = rememberCoroutineScope()
-    val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
-    val sourceScrollState = rememberScrollState()
-    val selectedSourceBringIntoView = remember { BringIntoViewRequester() }
-    LaunchedEffect(selectedPluginId) {
-        if (!sourceBarFocused) {
-            withFrameNanos {}
-            runCatching { selectedSourceBringIntoView.bringIntoView() }
-        }
-    }
-    val twoUpGrid = readyPlugins.size == 2 && !viewport.isCompactWidth
-    val topPad = if (viewport.isShortHeight) 8.dp else 14.dp
-    val bottomPad = if (viewport.isShortHeight) 6.dp else 8.dp
-    CompositionLocalProvider(
-        LocalBringIntoViewSpec provides revealSpec,
-        LocalFocusRevealInScroll provides true,
-    ) {
-        val rowModifier = Modifier
-            .fillMaxWidth()
-            .onFocusChanged { state -> onSourceBarFocusChanged(state.hasFocus) }
-            .then(
-                if (twoUpGrid) Modifier
-                else Modifier.horizontalStripWheelScroll(sourceScrollState, scope)
-                    .horizontalScroll(sourceScrollState),
-            )
-            .padding(start = 4.dp, end = 4.dp, top = topPad, bottom = bottomPad)
-        Row(
-            rowModifier,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            readyPlugins.forEachIndexed { idx, candidate ->
-                val isSelected = candidate.id == selectedPluginId
-                val pillAnchor = sourceFocuses.getValue(candidate.id)
-                val sizeModifier = if (twoUpGrid) {
-                    Modifier.weight(1f)
-                } else {
-                    Modifier.widthIn(min = 200.dp, max = 260.dp)
-                }
-                LibraryCloudProfileCard(
-                    plugin = candidate,
-                    accountInfo = accountInfos[candidate.id],
-                    index = idx,
-                    isSelected = isSelected,
-                    interactive = true,
-                    onClick = { if (!isSelected) onSelectSource(candidate.id) },
-                    modifier = sizeModifier
-                        .focusAnchor(pillAnchor)
-                        .then(
-                            if (isSelected) {
-                                Modifier.focusAnchor(entryFocus)
-                                    .bringIntoViewRequester(selectedSourceBringIntoView)
-                            } else Modifier,
-                        )
-                        .onPreviewKeyEvent { event ->
-                            if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
-                                onDownFromPill()
-                            } else false
-                        }
-                        .focusProperties {
-                            upTo(tabFocus)
-                            downTo(firstRecFocus, firstPlaylistFocus, playlistRetryFocus, moreFocus)
-                            left = readyPlugins.getOrNull(idx - 1)?.let { sourceFocuses.getValue(it.id).requester }
-                                ?: FocusRequester.Cancel
-                            right = readyPlugins.getOrNull(idx + 1)?.let { sourceFocuses.getValue(it.id).requester }
-                                ?: FocusRequester.Cancel
-                        }
-                        .onFocusChanged { state ->
-                            if (state.isFocused) {
-                                onPillFocused(pillAnchor.requester)
-                            }
-                        },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-internal fun LibraryCloudSingleSourceStatusRow(
-    plugin: Plugin,
-    accountInfo: PluginAccountInfo?,
-) {
-    val viewport = LocalPrismViewport.current
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .padding(bottom = if (viewport.isShortHeight) 8.dp else 12.dp),
-    ) {
-        LibraryCloudProfileCard(
-            plugin = plugin,
-            accountInfo = accountInfo,
-            index = 0,
-            isSelected = true,
-            interactive = false,
-            onClick = null,
-            modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(),
-        )
-    }
-}
-
-@Composable
-internal fun CloudFeatureRow(
-    title: String,
-    icon: @Composable (tint: Color) -> Unit,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    meta: String = "",
-    compactTile: Boolean = false,
-) {
-    val c = LocalPrismColors.current
-    val compact = LocalPrismViewport.current.isTightBody
-    var focused by remember { mutableStateOf(false) }
-    val visualFocused = rememberVisualFocusActive(focused)
-    val shape = RoundedCornerShape(12.dp)
-    val fill = when {
-        visualFocused -> c.lift
-        compactTile -> c.lift.copy(alpha = c.lift.alpha * 0.85f)
-        else -> Color.Transparent
-    }
-    Row(
-        modifier
-            .heightIn(min = if (compact || compactTile) 48.dp else 54.dp)
-            .keepFocusVisible()
-            .onFocusChanged { focused = it.isFocused }
-            .auraFocus(shape, scale = 1f, ring = c.focus)
-            .clip(shape)
-            .background(fill)
-            .tvClickable(onClick = onClick, role = Role.Button)
-            .padding(
-                horizontal = if (compact) 10.dp else 14.dp,
-                vertical = if (compact || compactTile) 10.dp else 12.dp,
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
-    ) {
-        icon(if (visualFocused) c.focus else c.foreground.copy(alpha = .85f))
-        Text(
-            title,
-            color = if (visualFocused) c.focus else c.foreground,
-            fontSize = if (compact) 14.5.sp else 15.5.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        if (meta.isNotBlank()) {
-            Text(
-                meta,
-                color = c.muted,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.width(2.dp))
-        }
-        Glyph("chevR", Modifier.size(15.dp), if (visualFocused) c.focus else c.muted)
-    }
 }
 
 @Composable

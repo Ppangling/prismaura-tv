@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -175,6 +176,11 @@ internal fun MainActivity.AlbumOrSheetDetailView(
     val hasBio = description.isNotBlank()
     val bioKindLabel = if (isAlbum) "专辑" else "歌单"
     val hasArtistLink = isAlbum && artistName.isNotBlank() && artistName != "未知歌手"
+    SideEffect {
+        if (hasArtistLink) {
+            shellFocus.detailCardFocus["album-artist"] = artistLinkFocus
+        }
+    }
     var confirmRemoveAlbumOpen by remember(browseGeneration, browsePluginId) { mutableStateOf(false) }
 
     val browseFailed = !browseLoading && songs.isEmpty() &&

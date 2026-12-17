@@ -81,6 +81,7 @@ import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.CARD_ANCHORED_RING_ALPHA
 import tv.prism.ui.widgets.CARD_FOCUS_SCALE
+import tv.prism.ui.widgets.FavoriteHeartBadge
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalAuraVisualTier
@@ -965,9 +966,12 @@ internal fun SearchTrackRow(
                         .padding(horizontal = 4.dp, vertical = 1.dp),
                 )
             }
-            if (favorite) {
-                Glyph("heartFilled", Modifier.size(12.dp), c.accent)
-            }
+            FavoriteHeartBadge(
+                favorite = favorite,
+                itemKey = song.key,
+                color = c.accent,
+                size = 12.dp,
+            )
             if (current) {
                 Row(
                     Modifier.height(12.dp),
@@ -990,8 +994,9 @@ internal fun SearchTrackRow(
                 )
             }
             if (reserveInlineHintSlot) {
-                // Fixed-width fallback slot keeps duration aligned across focused & unfocused rows.
-                Box(Modifier.width(52.dp), contentAlignment = Alignment.CenterEnd) {
+                // Minimum width scales with fontScale so duration stays aligned without clipping at 1.15x/1.30x.
+                val hintSlotMinWidth = (52f * LocalDensity.current.fontScale.coerceAtLeast(1f)).dp
+                Box(Modifier.widthIn(min = hintSlotMinWidth), contentAlignment = Alignment.CenterEnd) {
                     if (longPressHintAlpha > 0.001f) {
                         Text(
                             text = "长按更多",

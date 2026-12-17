@@ -28,7 +28,9 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -1016,14 +1018,33 @@ internal fun MainActivity.ArtistDetailView(
                 useWideEditorial -> (viewport.pageBodyWidth * 0.035f).coerceIn(18.dp, 36.dp)
                 else -> (viewport.pageBodyWidth * 0.065f).coerceIn(20.dp, 56.dp)
             }
+            val scrollableLeftIdentity = short && !viewport.isArtistWideSplitCapable
             Row(Modifier.fillMaxSize()) {
-                Box(
-                    Modifier
-                        .weight(leftWeight)
-                        .fillMaxHeight()
-                        .padding(top = if (short) 2.dp else 4.dp, bottom = if (useWideEditorial) 12.dp else 0.dp),
-                ) {
-                    artistIdentityBlock(true)
+                if (scrollableLeftIdentity) {
+                    val leftScroll = rememberScrollState()
+                    CompositionLocalProvider(
+                        LocalBringIntoViewSpec provides edgeReveal,
+                        LocalFocusRevealInScroll provides true,
+                    ) {
+                        Box(
+                            Modifier
+                                .weight(leftWeight)
+                                .fillMaxHeight()
+                                .verticalScroll(leftScroll)
+                                .padding(top = 2.dp, bottom = bottomPad),
+                        ) {
+                            artistIdentityBlock(true)
+                        }
+                    }
+                } else {
+                    Box(
+                        Modifier
+                            .weight(leftWeight)
+                            .fillMaxHeight()
+                            .padding(top = if (short) 2.dp else 4.dp, bottom = if (useWideEditorial) 12.dp else 0.dp),
+                    ) {
+                        artistIdentityBlock(true)
+                    }
                 }
                 Spacer(Modifier.width(gutterWidth))
                 CompositionLocalProvider(LocalBringIntoViewSpec provides edgeReveal, LocalFocusRevealInScroll provides true) {

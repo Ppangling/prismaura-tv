@@ -24,11 +24,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -713,13 +714,13 @@ internal fun SearchSourceScopeDialog(
 
     PrismDialog(onDismissRequest = onDismiss, applyEdgeInsets = false) {
         ApplyPrismDialogWindow(dimAmount = 0f, blurRadius = 12)
-        val reveal by rememberPrismDialogReveal()
+        val reveal = rememberPrismDialogReveal()
         val profile = LocalDeviceProfile.current
         val viewport = LocalPrismViewport.current
         val layout = resolveDrawerLayout(viewport, liftedForIme = filterOpen && (filterEditing || viewport.imeOpen))
         Box(Modifier.fillMaxSize()) {
             DrawerScrim(
-                reveal = reveal,
+                reveal = { reveal.value },
                 isBottomSheet = layout.isBottomSheet,
                 onDismiss = { currentDismiss() },
             )
@@ -743,7 +744,13 @@ internal fun SearchSourceScopeDialog(
                     else activePlugins.filterIndexed { index, plugin -> plugin.matchesQuickFind(term, index + 1) }
                 }
                 val totalRows = 1 + visiblePlugins.size
-                val rowRequesters = remember(totalRows) { List(totalRows) { FocusRequester() } }
+                val allRowAnchor = remember { FocusAnchor() }
+                val pluginAnchors = remember { HashMap<String, FocusAnchor>() }
+                fun rowAnchorAt(rowIndex: Int): FocusAnchor? = when {
+                    rowIndex == 0 -> allRowAnchor
+                    rowIndex in 1..visiblePlugins.size -> pluginAnchors.getOrPut(visiblePlugins[rowIndex - 1].id) { FocusAnchor() }
+                    else -> null
+                }
                 val findFocus = remember { FocusRequester() }
                 val applyFocus = remember { FocusRequester() }
                 val closeFocus = remember { FocusRequester() }
@@ -751,6 +758,13 @@ internal fun SearchSourceScopeDialog(
                 var lastFocusedRow by remember { mutableIntStateOf(0) }
                 var focusedRow by remember { mutableIntStateOf(-1) }
                 var userMoved by remember { mutableStateOf(false) }
+                fun headerDownTarget(): FocusRequester {
+                    if (filterOpen) return filterInputFocus
+                    val target = rowAnchorAt(lastFocusedRow.coerceIn(0, (totalRows - 1).coerceAtLeast(0)))
+                    if (target != null && target.attached) return target.requester
+                    if (allRowAnchor.attached) return allRowAnchor.requester
+                    return FocusRequester.Default
+                }
 
                 val view = LocalView.current
                 val inputMode = LocalInputModeManager.current
@@ -769,7 +783,8 @@ internal fun SearchSourceScopeDialog(
                         if (view.isInTouchMode || (profile.touchFirst && inputMode.inputMode == InputMode.Touch)) {
                             return@LaunchedEffect
                         }
-                        runCatching { rowRequesters.getOrNull(target)?.requestFocus() }
+                        val anchor = rowAnchorAt(target) ?: allRowAnchor
+                        if (anchor.attached) anchor.requestIfAttached()
                     }
                 }
                 LaunchedEffect(filterOpen) {
@@ -790,15 +805,15 @@ internal fun SearchSourceScopeDialog(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(max = sheetMaxHeight)
-                        .drawerMotion(reveal, isBottomSheet = true)
+                        .drawerMotion({ reveal.value }, isBottomSheet = true)
                 } else {
                     Modifier
                         .padding(horizontal = layout.outerHorizontalMargin, vertical = layout.outerVerticalMargin)
                         .width(sheetWidth)
                         .heightIn(max = sheetMaxHeight)
-                        .drawerMotion(reveal, isBottomSheet = false)
+                        .drawerMotion({ reveal.value }, isBottomSheet = false)
                 }
-                val scrollState = rememberScrollState()
+                val listState = rememberLazyListState()
                 val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
                 val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
                 val crampedFilterIme = filterOpen && showSearchToggle &&
@@ -867,9 +882,7 @@ internal fun SearchSourceScopeDialog(
                                         .focusProperties {
                                             left = FocusRequester.Cancel
                                             right = applyFocus
-                                            down = if (filterOpen) filterInputFocus
-                                            else rowRequesters.getOrNull(lastFocusedRow.coerceIn(0, rowRequesters.lastIndex))
-                                                ?: FocusRequester.Default
+                                            down = headerDownTarget()
                                         },
                                     shape = CircleShape,
                                     selected = filterOpen || filterQuery.isNotBlank(),
@@ -899,9 +912,7 @@ internal fun SearchSourceScopeDialog(
                                     .focusProperties {
                                         left = if (showSearchToggle) findFocus else FocusRequester.Cancel
                                         right = closeFocus
-                                        down = if (filterOpen) filterInputFocus
-                                        else rowRequesters.getOrNull(lastFocusedRow.coerceIn(0, rowRequesters.lastIndex))
-                                            ?: FocusRequester.Default
+                                        down = headerDownTarget()
                                     },
                                 shape = RoundedCornerShape(10.dp),
                                 focusScale = 1f,
@@ -929,9 +940,7 @@ internal fun SearchSourceScopeDialog(
                                     .focusProperties {
                                         left = applyFocus
                                         right = FocusRequester.Cancel
-                                        down = if (filterOpen) filterInputFocus
-                                        else rowRequesters.getOrNull(lastFocusedRow.coerceIn(0, rowRequesters.lastIndex))
-                                            ?: FocusRequester.Default
+                                        down = headerDownTarget()
                                     },
                                 shape = CircleShape,
                                 focusScale = 1f,
@@ -961,14 +970,14 @@ internal fun SearchSourceScopeDialog(
                                         .focusProperties {
                                             if (!crampedFilterIme) {
                                                 up = findFocus
-                                                if (rowRequesters.isNotEmpty()) down = rowRequesters[0]
+                                                if (allRowAnchor.attached) down = allRowAnchor.requester
                                             }
                                         },
                                     manualKeyboard = true,
                                     onSubmit = {
                                         filterEditing = false
                                         keyboard?.hide()
-                                        rowRequesters.firstOrNull()?.let { runCatching { it.requestFocus() } }
+                                        allRowAnchor.requestIfAttached()
                                     },
                                     onEditingChange = { filterEditing = it },
                                 )
@@ -992,99 +1001,106 @@ internal fun SearchSourceScopeDialog(
                             LocalBringIntoViewSpec provides rememberEdgeBringIntoViewSpec(12.dp),
                             LocalFocusRevealInScroll provides true,
                         ) {
-                            Column(
-                                Modifier
+                            val topTerm = filterQuery.trim()
+                            val allChecked = draftSelected.isEmpty()
+                            val topShape = RoundedCornerShape(10.dp)
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f, fill = false)
-                                    .viewportScrollFade(scrollState, topFade = 10.dp, bottomFade = 10.dp)
-                                    .verticalScroll(scrollState)
-                                    .padding(horizontal = 3.dp, vertical = 4.dp),
+                                    .viewportScrollFade(listState, topFade = 10.dp, bottomFade = 10.dp),
+                                contentPadding = PaddingValues(horizontal = 3.dp, vertical = 4.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                val topTerm = filterQuery.trim()
-                                val allChecked = draftSelected.isEmpty()
-                                val topShape = RoundedCornerShape(10.dp)
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .keepFocusVisible()
-                                        .focusRequester(rowRequesters[0])
-                                        .onFocusChanged {
-                                            if (it.isFocused) {
-                                                focusedRow = 0
-                                                lastFocusedRow = 0
-                                            }
-                                        }
-                                        .focusProperties {
-                                            up = if (filterOpen && showSearchToggle) filterInputFocus else applyFocus
-                                            right = applyFocus
-                                            left = if (showSearchToggle) findFocus else FocusRequester.Cancel
-                                        }
-                                        .auraFocus(shape = topShape, scale = 1f, ring = c.focus)
-                                        .drawerOptionVisual(
-                                            focused = false,
-                                            selected = topTerm.isEmpty() && allChecked,
-                                            cornerRadius = 10.dp,
-                                        )
-                                        .clip(topShape)
-                                        .toggleable(
-                                            value = topTerm.isEmpty() && allChecked,
-                                            role = if (topTerm.isEmpty()) Role.Checkbox else Role.Button,
-                                            onValueChange = {
-                                                if (topTerm.isNotEmpty()) {
-                                                    filterQuery = ""
-                                                } else {
-                                                    draftSelected = emptySet()
-                                                }
-                                            },
-                                        )
-                                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    if (topTerm.isNotEmpty()) {
-                                        Glyph("close", Modifier.size(16.dp), c.accent)
-                                        Text(
-                                            text = "清除筛选 · $topTerm",
-                                            color = c.foreground,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    } else {
-                                        SearchScopeCheckBox(checked = allChecked)
-                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Text(
-                                                text = "全部音源",
-                                                color = if (allChecked) c.accent else c.foreground,
-                                                fontSize = 14.sp,
-                                                fontWeight = if (allChecked) FontWeight.SemiBold else FontWeight.Medium,
-                                                maxLines = 1,
-                                            )
-                                            Text(
-                                                text = "搜索全部 ${activePlugins.size} 个支持当前分类的音源",
-                                                color = c.muted,
-                                                fontSize = 11.5.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                }
-
-                                visiblePlugins.forEachIndexed { idx, plugin ->
-                                    val rowIndex = idx + 1
-                                    val checked = plugin.id in draftSelected
-                                    val capability = remember(plugin) { searchPluginCapabilitiesLabel(plugin) }
+                                item(key = "__all__", contentType = "all") {
                                     Row(
                                         Modifier
                                             .fillMaxWidth()
                                             .heightIn(min = 48.dp)
                                             .keepFocusVisible()
-                                            .focusRequester(rowRequesters[rowIndex])
+                                            .focusAnchor(allRowAnchor)
+                                            .onFocusChanged {
+                                                if (it.isFocused) {
+                                                    focusedRow = 0
+                                                    lastFocusedRow = 0
+                                                }
+                                            }
+                                            .focusProperties {
+                                                up = if (filterOpen && showSearchToggle) filterInputFocus else applyFocus
+                                                right = applyFocus
+                                                left = if (showSearchToggle) findFocus else FocusRequester.Cancel
+                                            }
+                                            .auraFocus(shape = topShape, scale = 1f, ring = c.focus)
+                                            .drawerOptionVisual(
+                                                focused = false,
+                                                selected = topTerm.isEmpty() && allChecked,
+                                                cornerRadius = 10.dp,
+                                            )
+                                            .clip(topShape)
+                                            .toggleable(
+                                                value = topTerm.isEmpty() && allChecked,
+                                                role = if (topTerm.isEmpty()) Role.Checkbox else Role.Button,
+                                                onValueChange = {
+                                                    if (topTerm.isNotEmpty()) {
+                                                        filterQuery = ""
+                                                    } else {
+                                                        draftSelected = emptySet()
+                                                    }
+                                                },
+                                            )
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        if (topTerm.isNotEmpty()) {
+                                            Glyph("close", Modifier.size(16.dp), c.accent)
+                                            Text(
+                                                text = "清除筛选 · $topTerm",
+                                                color = c.foreground,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        } else {
+                                            SearchScopeCheckBox(checked = allChecked)
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    text = "全部音源",
+                                                    color = if (allChecked) c.accent else c.foreground,
+                                                    fontSize = 14.sp,
+                                                    fontWeight = if (allChecked) FontWeight.SemiBold else FontWeight.Medium,
+                                                    maxLines = 1,
+                                                )
+                                                Text(
+                                                    text = "搜索全部 ${activePlugins.size} 个支持当前分类的音源",
+                                                    color = c.muted,
+                                                    fontSize = 11.5.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                itemsIndexed(
+                                    items = visiblePlugins,
+                                    key = { _, plugin -> plugin.id },
+                                    contentType = { _, _ -> "plugin" },
+                                ) { idx, plugin ->
+                                    val rowIndex = idx + 1
+                                    val checked = plugin.id in draftSelected
+                                    val capability = remember(plugin) { searchPluginCapabilitiesLabel(plugin) }
+                                    val anchor = remember(plugin.id) { pluginAnchors.getOrPut(plugin.id) { FocusAnchor() } }
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .keepFocusVisible()
+                                            .focusAnchor(anchor)
                                             .onFocusChanged {
                                                 if (it.isFocused) {
                                                     focusedRow = rowIndex
@@ -1140,12 +1156,14 @@ internal fun SearchSourceScopeDialog(
                                 }
 
                                 if (visiblePlugins.isEmpty()) {
-                                    Text(
-                                        text = "没有匹配的音源",
-                                        color = c.muted,
-                                        fontSize = 12.5.sp,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    )
+                                    item(key = "__empty__", contentType = "empty") {
+                                        Text(
+                                            text = "没有匹配的音源",
+                                            color = c.muted,
+                                            fontSize = 12.5.sp,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        )
+                                    }
                                 }
                             }
                         }

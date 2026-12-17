@@ -53,17 +53,13 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import androidx.tv.material3.Text
 import kotlin.math.abs
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
-import org.json.JSONArray
 import org.json.JSONObject
 import tv.prism.CardFocusRow
 import tv.prism.MainActivity
 import tv.prism.TrackMenuTarget
-import tv.prism.startBrowseQueueBackgroundFill
 import tv.prism.catalog.Discovery
 import tv.prism.library.LibraryState
 import tv.prism.library.SavedSubject
@@ -113,8 +109,6 @@ internal fun MainActivity.DiscoverTabHost(
     onShowSubjectMenu: (Plugin, String, JSONObject, FocusRequester) -> Unit,
     onOpenSubject: (Song, String, String, Boolean) -> Unit,
 ) {
-    var sheetPlayJob by remember { mutableStateOf<Job?>(null) }
-
     LaunchedEffect(chartSource == null) {
         if (chartSource == null) shellFocus.discoverAllChartsOpen = false
     }
@@ -135,43 +129,6 @@ internal fun MainActivity.DiscoverTabHost(
     BackHandler(enabled = LocalShellTabActive.current && canHandleAllChartsBack) {
         shellFocus.discoverAllChartsOpen = false
         shellFocus.discoverReturnToAllCharts = true
-    }
-
-    fun playRemoteSheet(plugin: Plugin, sheet: JSONObject) {
-        sheetPlayJob?.cancel()
-        val intentGen = bumpPlaybackIntent()
-        val sheetTitle = editorialSheetTitle(sheet)
-        status = "正在加载「$sheetTitle」…"
-        sheetPlayJob = lifecycleScope.launch {
-            try {
-                val loaded = plugins.client.callPage(plugin, "getMusicSheetInfo", 1, "musicList") { page ->
-                    JSONArray().put(sheet).put(page)
-                }
-                if (playbackIntentGeneration != intentGen) return@launch
-                val items = loaded.response.optJSONArray("musicList")
-                val count = items?.length() ?: 0
-                val songs = (0 until minOf(count, 200)).mapNotNull { items?.optJSONObject(it)?.let(plugin::song) }
-                if (songs.isEmpty()) {
-                    status = "「$sheetTitle」暂无可播放曲目"
-                } else {
-                    playCollection(songs)
-                    if (!loaded.response.optBoolean("isEnd", true)) {
-                        startBrowseQueueBackgroundFill(
-                            plugin = plugin,
-                            kind = "sheet",
-                            item = sheet,
-                            startPage = loaded.number,
-                        )
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (playbackIntentGeneration == intentGen) {
-                    status = "加载歌单失败：${e.message ?: "未知错误"}"
-                }
-            }
-        }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -238,7 +195,6 @@ internal fun MainActivity.DiscoverTabHost(
                         shellFocus.discoverAllChartsOpen = true
                     }
                 },
-                onPlayRemoteSheet = ::playRemoteSheet,
                 onShowSubjectMenu = onShowSubjectMenu,
                 onOpenSubject = onOpenSubject,
             )
@@ -260,7 +216,6 @@ private fun ColumnScope.DiscoverShelvesView(
     returnToAllChartsLink: Boolean,
     onConsumedReturnToAllCharts: () -> Unit,
     onOpenAllCharts: () -> Unit,
-    onPlayRemoteSheet: (Plugin, JSONObject) -> Unit,
     onShowSubjectMenu: (Plugin, String, JSONObject, FocusRequester) -> Unit,
     onOpenSubject: (Song, String, String, Boolean) -> Unit,
 ) {
@@ -654,9 +609,6 @@ private fun ColumnScope.DiscoverShelvesView(
                                 recommendationSource?.let { src ->
                                     activity.openBrowse(src, sheet, "sheet", "recommend:${src.id}:${sheet.optString("id")}")
                                 }
-                            },
-                            onPlayLead = { sheet ->
-                                recommendationSource?.let { src -> onPlayRemoteSheet(src, sheet) }
                             },
                             onMenuLead = { sheet, focus ->
                                 recommendationSource?.let { src -> onShowSubjectMenu(src, "sheet", sheet, focus) }

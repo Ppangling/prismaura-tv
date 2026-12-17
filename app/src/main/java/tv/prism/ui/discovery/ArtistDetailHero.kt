@@ -262,9 +262,12 @@ internal fun ArtistEditorialIdentityBlock(
         }
     } else {
         // Short / medium two-column landscape (e.g. car strip / split): keep compact portrait + title + actions.
-        val portraitSize = if (short) 96.dp else 180.dp
+        val portraitSize = if (short) 76.dp else 180.dp
         Column(
-            Modifier.fillMaxWidth().focusGroup(),
+            Modifier
+                .fillMaxWidth()
+                .padding(bottom = if (short) 4.dp else 0.dp)
+                .focusGroup(),
             horizontalAlignment = Alignment.Start,
         ) {
             DetailFitArtwork(
@@ -275,9 +278,9 @@ internal fun ArtistEditorialIdentityBlock(
                 cornerRadius = 6.dp,
                 contentDescription = "${artistName}歌手图片",
             )
-            Spacer(Modifier.height(if (short) 8.dp else 14.dp))
+            Spacer(Modifier.height(if (short) 6.dp else 14.dp))
             nameWithBioRow()
-            Spacer(Modifier.height(if (short) 6.dp else 10.dp))
+            Spacer(Modifier.height(if (short) 4.dp else 10.dp))
             actions(true)
         }
     }
