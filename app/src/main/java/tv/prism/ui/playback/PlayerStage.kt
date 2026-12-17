@@ -84,9 +84,11 @@ import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismAction
+import tv.prism.ui.widgets.decorativeMotionFps
 import tv.prism.ui.widgets.focusedMarquee
 import tv.prism.ui.widgets.headlineVisualUnits
 import tv.prism.ui.widgets.pointerTapWithPress
+import tv.prism.ui.widgets.rememberAuraFrameTimeMs
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -411,20 +413,8 @@ internal fun PlayerCoverAndIdentityStage(
         tween(if (motion && tier != AuraVisualTier.Lite && allowHardwareBreath) 560 else 0, easing = FastOutSlowInEasing),
         label = "standard quiet aura",
     )
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val breathPhase = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(quietBreathing, playing, motion, tier, allowHardwareBreath, lifecycle) {
-        if (!quietBreathing || !playing || !motion || tier == AuraVisualTier.Lite || !allowHardwareBreath) return@LaunchedEffect
-        val stepMs = 1_000L / 24L
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            val startMs = android.os.SystemClock.uptimeMillis()
-            while (true) {
-                val elapsedSec = (android.os.SystemClock.uptimeMillis() - startMs) / 1_000f
-                breathPhase.floatValue = elapsedSec * (2f * PI.toFloat() / 7.8f)
-                kotlinx.coroutines.delay(stepMs)
-            }
-        }
-    }
+    val stageBreathingActive = quietBreathing && playing && motion && tier != AuraVisualTier.Lite && allowHardwareBreath
+    val breathFrameMs = rememberAuraFrameTimeMs(active = stageBreathingActive, targetFps = decorativeMotionFps(tier))
 
     val textSettleProgress: () -> Float = {
         val s = ((entranceProgress() - .54f) / .46f).coerceIn(0f, 1f)
@@ -630,8 +620,9 @@ internal fun PlayerCoverAndIdentityStage(
                                 } else Modifier,
                             )
                             .graphicsLayer {
-                                val pulse = if (quietBreathing && playing && motion && tier != AuraVisualTier.Lite && allowHardwareBreath) {
-                                    1f + .014f * sin(breathPhase.floatValue) * auraAlpha
+                                val pulse = if (stageBreathingActive) {
+                                    val phase = ((breathFrameMs.value % 7_800L) / 1_000f) * (2f * PI.toFloat() / 7.8f)
+                                    1f + .014f * sin(phase) * auraAlpha
                                 } else 1f
                                 scaleX = pulse
                                 scaleY = pulse
@@ -763,8 +754,9 @@ internal fun PlayerCoverAndIdentityStage(
         val eased = settle * settle * (3f - 2f * settle)
         translationX = (stageWidth / 2 - (identityX + artSize / 2)).toPx() * (1f - eased)
         translationY = (stageHeight / 2 - (identityY + artSize / 2)).toPx() * (1f - eased)
-        val pulse = if (quietBreathing && playing && motion && tier != AuraVisualTier.Lite && allowHardwareBreath) {
-            1f + .014f * sin(breathPhase.floatValue) * auraAlpha
+        val pulse = if (stageBreathingActive) {
+            val phase = ((breathFrameMs.value % 7_800L) / 1_000f) * (2f * PI.toFloat() / 7.8f)
+            1f + .014f * sin(phase) * auraAlpha
         } else 1f
         val s = (.94f + .06f * appear) * pulse
         scaleX = s

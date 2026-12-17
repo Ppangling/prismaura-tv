@@ -91,6 +91,7 @@ import tv.prism.ui.widgets.LocalAuraMotion
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.PrismConfirmKeys
 import tv.prism.ui.widgets.PrismPagePadding
+import tv.prism.ui.widgets.ProvideAuraFrameClock
 import tv.prism.ui.widgets.requestAfterScroll
 
 /* 熄屏稳定后整个播放页会离场（黑屏下不再合成），醒回来是一次全新的组合。入场镜头若
@@ -163,7 +164,7 @@ internal fun PrismPlayer(
     playerIdleMinutes: Int = 0,
     playerIdleAction: String = "gallery",
     seekRevision: Int = 0,
-) {
+) = ProvideAuraFrameClock(active = visible) {
     val motion = LocalAuraMotion.current
     val deviceProfile = LocalDeviceProfile.current
     val isTv = deviceProfile.isTv
@@ -179,9 +180,15 @@ internal fun PrismPlayer(
     val albumName = song?.album.orEmpty().takeIf { it.isNotBlank() }
     val sourceSong = playbackSource ?: song
     val stream = streamFormat
-    /* Show the actual decoded stream badge (e.g. "FLAC 24/96") once ExoPlayer reports it; fall back to tier label while resolving. */
-    val qualityText = remember(stream, playingTier) {
-        audioStreamBadge(stream).ifBlank { audioQualityLabel(playingTier) }
+    /* Show the actual decoded stream badge (e.g. "FLAC 24/96") once ExoPlayer reports it; never claim lossless before resolved. */
+    val qualityText = remember(stream, playingQuality, phase, quality) {
+        audioStreamBadge(stream).ifBlank {
+            when {
+                playingQuality.isNotBlank() -> audioQualityLabel(playingQuality)
+                phase.loading -> ""
+                else -> audioQualityLabel(quality)
+            }
+        }
     }
 
     var visualMode by remember { mutableStateOf(PlayerVisualMode.Standard) }
@@ -286,13 +293,38 @@ internal fun PrismPlayer(
     val readerScope = rememberCoroutineScope()
     val hasWordLyrics = remember(lyrics) { lyrics.any { !it.words.isNullOrEmpty() } }
     val tier = LocalAuraVisualTier.current
-    val playheadIntervalMs = when {
-        gallery -> if (l2Bar) 100L else 250L
-        hasWordLyrics -> if (menuOpen || popupOpen || tier == AuraVisualTier.Lite) 33L else 0L
-        timedLyrics -> if (menuOpen || popupOpen || tier == AuraVisualTier.Lite) 80L else 50L
-        controlsVisible || l2Bar -> if (tier == AuraVisualTier.Lite) 160L else 100L
-        else -> 250L
+    val lyricPending = lyricStatus == LyricStatus.Loading
+    val hasLyrics = lyrics.isNotEmpty()
+    var lastSettledHadLyrics by remember { mutableStateOf(false) }
+    if (!lyricPending) {
+        SideEffect { lastSettledHadLyrics = hasLyrics }
     }
+    val showLyricPane = if (lyricPending) lastSettledHadLyrics else hasLyrics
+    // Strictly Failed / Finished only — transient Buffering/Loading (including seek buffering) must never
+    // flip centeredCover/layoutFraction or replace the right lyric pane with PlayerStatusPane.
+    val isPlaybackStatusStage = phase == PlaybackPhase.Failed || phase == PlaybackPhase.Finished
+    var fullVisualSettled by remember { mutableStateOf(false) }
+    if (!fullVisual && fullVisualSettled) {
+        fullVisualSettled = false
+    }
+    var stageLyricPaneVisible by remember { mutableStateOf(showLyricPane) }
+    val lyricsVisiblyMounted = when {
+        !visible || gallery -> false
+        immersive -> showLyricPane && !isPlaybackStatusStage
+        else -> stageLyricPaneVisible && !isPlaybackStatusStage && !fullVisualSettled
+    }
+    val playheadIntervalMs = computePlayheadIntervalMs(
+        visible = visible,
+        gallery = gallery,
+        lyricsVisiblyMounted = lyricsVisiblyMounted,
+        hasWordLyrics = hasWordLyrics,
+        timedLyrics = timedLyrics,
+        controlsVisible = controlsVisible,
+        l2Bar = l2Bar,
+        menuOpen = menuOpen,
+        popupOpen = popupOpen,
+        tier = tier,
+    )
     val rawLyricPosition = rememberPlaybackPosition(
         song?.key, position, playing && visible, readPosition, frameIntervalMs = playheadIntervalMs,
     )
@@ -315,17 +347,7 @@ internal fun PrismPlayer(
     val active by remember(lyrics, lyricPosition) {
         derivedStateOf(structuralEqualityPolicy()) { lyrics.lineIndexAt(lyricPosition.value) }
     }
-    val lyricPending = lyricStatus == LyricStatus.Loading
-    val hasLyrics = lyrics.isNotEmpty()
-    var lastSettledHadLyrics by remember { mutableStateOf(false) }
-    if (!lyricPending) {
-        SideEffect { lastSettledHadLyrics = hasLyrics }
-    }
-    val showLyricPane = if (lyricPending) lastSettledHadLyrics else hasLyrics
     val lyricRevealAlpha = rememberLyricTrackRevealAlpha(song?.key, hasLyrics, lyricPending, motion)
-    // Strictly Failed / Finished only — transient Buffering/Loading (including seek buffering) must never
-    // flip centeredCover/layoutFraction or replace the right lyric pane with PlayerStatusPane.
-    val isPlaybackStatusStage = phase == PlaybackPhase.Failed || phase == PlaybackPhase.Finished
 
     val idleTimeout = LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
         10_000L, containsIcons = true, containsText = true, containsControls = true,
@@ -756,6 +778,9 @@ internal fun PrismPlayer(
             priorityStatusHasIndicator = stageStatus.tone == PlayerStatusTone.Loading,
             hasPlaybackStatusStage = isPlaybackStatusStage,
         )
+        LaunchedEffect(metrics.effectiveShowLyricPane) {
+            stageLyricPaneVisible = metrics.effectiveShowLyricPane
+        }
         val stageOwnsPlaybackStatus = isPlaybackStatusStage
         val topTransportMessage = when {
             mvResolving -> "正在解析 MV…"
@@ -863,11 +888,6 @@ internal fun PrismPlayer(
             viewsFocus = immersiveFocus,
             downTargetFocus = if (isPlaybackStatusStage) stagePrimaryFocus else railFocus,
         )
-
-        var fullVisualSettled by remember { mutableStateOf(false) }
-        if (!fullVisual && fullVisualSettled) {
-            fullVisualSettled = false
-        }
 
         PlayerCoverAndIdentityStage(
             song = song,

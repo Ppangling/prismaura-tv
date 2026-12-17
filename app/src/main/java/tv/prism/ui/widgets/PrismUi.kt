@@ -319,7 +319,8 @@ internal fun Modifier.prismOpticalSurface(
 
 /* The marker for the track that is actually playing. Equalizer bars rather than a static
    note: the list already has one row highlighted, and this says the highlight is live. */
-private const val BARS_FPS = 30L
+private val BARS_PERIODS_SEC = doubleArrayOf(0.82, 1.24, 0.66, 0.96)
+private val BARS_PHASES = doubleArrayOf(.10, .55, .82, .36)
 
 @Composable
 fun NowPlayingBars(
@@ -331,30 +332,13 @@ fun NowPlayingBars(
     centered: Boolean = false,
 ) {
     /* 柱子是「还在放」的记号，不是可视化器，但它必须真的在动，否则看起来像卡住了。
-       上一版把它降到 8 帧/秒步进，节奏一顿一顿，反而更像掉帧——这是用户直接反馈的问题。
-       这一版换了两处做法：
        1) 柱子画一次就不动，动画只改 RenderNode 的 transform（scaleY，原点在底边）。
-          改层属性不重画、不重组、不重排，只是让 GPU 挪一下已画好的像素。
-       2) 用帧时钟限制更新频率（Lite 最高 15 FPS），曲线用余弦，所以在任何帧率下看上去都在连续呼吸，
-          而不是「跳一格、停一下」。 */
+       2) 统一接入 vsync 对齐的共享帧时钟（Lite 15 FPS / 标准与高档 30 FPS），曲线用余弦，
+          既连续呼吸又不会与其他播放动效错相叠加帧率。 */
     val moving = LocalAuraMotion.current && LocalPlaybackActive.current && active
-    val fps = if (LocalAuraVisualTier.current == AuraVisualTier.Lite) 15L else BARS_FPS
+    val fps = decorativeMotionFps(LocalAuraVisualTier.current)
     val idle = remember(centered) { if (centered) floatArrayOf(.54f, 1f, .72f, .33f) else floatArrayOf(.55f, 1f, .35f) }
-    val levels = remember(centered) { List(idle.size) { mutableFloatStateOf(idle[it]) } }
-    LaunchedEffect(moving, centered, fps) {
-        if (!moving) return@LaunchedEffect
-        val stepMs = (1_000L / fps).coerceAtLeast(16L)
-        val periods = longArrayOf(820, 1240, 660, 960)
-        val phase = doubleArrayOf(.10, .55, .82, .36)
-        while (true) {
-            val seconds = SystemClock.uptimeMillis() / 1_000.0
-            for (i in idle.indices) {
-                val t = (seconds / (periods[i] / 1000.0) + phase[i]) % 1.0
-                levels[i].floatValue = (.26 + .74 * (1 - cos(2 * PI * t)) / 2).toFloat()
-            }
-            delay(stepMs)
-        }
-    }
+    val frameTime = rememberAuraFrameTimeMs(active = moving, targetFps = fps)
     Row(
         modifier.height(height).width(barWidth * idle.size + 2.dp * (idle.size - 1)),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -363,7 +347,11 @@ fun NowPlayingBars(
         for (i in idle.indices) {
             Box(Modifier.width(barWidth).fillMaxHeight()
                 .graphicsLayer {
-                    scaleY = if (moving) levels[i].floatValue else idle[i]
+                    scaleY = if (moving) {
+                        val seconds = frameTime.value / 1_000.0
+                        val t = (seconds / BARS_PERIODS_SEC[i] + BARS_PHASES[i]) % 1.0
+                        (.26 + .74 * (1 - cos(2 * PI * t)) / 2).toFloat()
+                    } else idle[i]
                     transformOrigin = if (centered) TransformOrigin.Center else TransformOrigin(.5f, 1f)
                 }
                 .clip(RoundedCornerShape(1.dp)).background(color))

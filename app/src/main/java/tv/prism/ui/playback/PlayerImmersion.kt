@@ -100,8 +100,10 @@ import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PrismPrimaryFirstRow
+import tv.prism.ui.widgets.decorativeMotionFps
 import tv.prism.ui.widgets.pointerTapWithPress
 import tv.prism.ui.widgets.rememberAmbience
+import tv.prism.ui.widgets.rememberAuraFrameTimeMs
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -699,19 +701,8 @@ internal fun Immersion(
             lamp.animateTo(1f, tween(if (motion) 680 else 0, easing = FastOutSlowInEasing))
         } else lamp.animateTo(0f, tween(if (motion) 240 else 0))
     }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val breathPhase = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(showLyricNote, motion, playing, tier, lifecycle) {
-        if (!showLyricNote || !motion || !playing || tier == AuraVisualTier.Lite) return@LaunchedEffect
-        val stepMs = 1_000L / 24L
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            val start = SystemClock.uptimeMillis()
-            while (true) {
-                breathPhase.floatValue = ((SystemClock.uptimeMillis() - start) / 1_000f) * (2f * PI.toFloat() / 7.8f)
-                delay(stepMs)
-            }
-        }
-    }
+    val immersionBreathingActive = showLyricNote && motion && playing && tier != AuraVisualTier.Lite
+    val breathFrameMs = rememberAuraFrameTimeMs(active = immersionBreathingActive, targetFps = decorativeMotionFps(tier))
 
     val density = LocalDensity.current
     val safePad = safeInsets?.asPaddingValues()
@@ -845,8 +836,9 @@ internal fun Immersion(
                                     song,
                                     Modifier.size(quietArtSize).graphicsLayer {
                                         val a = lamp.value
-                                        val pulse = if (quietBreathing && motion && playing && tier != AuraVisualTier.Lite) {
-                                            1f + .018f * sin(breathPhase.floatValue)
+                                        val pulse = if (quietBreathing && immersionBreathingActive) {
+                                            val phase = ((breathFrameMs.value % 7_800L) / 1_000f) * (2f * PI.toFloat() / 7.8f)
+                                            1f + .018f * sin(phase)
                                         } else 1f
                                         scaleX = (.95f + .05f * a) * pulse
                                         scaleY = (.95f + .05f * a) * pulse

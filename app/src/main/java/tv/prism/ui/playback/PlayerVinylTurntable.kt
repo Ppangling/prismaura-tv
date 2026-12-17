@@ -65,6 +65,8 @@ import tv.prism.ui.widgets.CoverArt
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.NowPlayingBars
+import tv.prism.ui.widgets.decorativeMotionFps
+import tv.prism.ui.widgets.rememberAuraFrameTimeMs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -115,20 +117,12 @@ internal fun VinylTurntableStage(
         tween(if (animatePlatter) 680 else 0, easing = FastOutSlowInEasing),
         label = "vinyl rpm inertia",
     )
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val spinAngle = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(animatePlatter, spinSpeed > 0.05f, lifecycle) {
-        if (!animatePlatter || spinSpeed <= 0.05f) return@LaunchedEffect
-        val stepMs = 1_000L / 30L
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            var last = SystemClock.uptimeMillis()
-            while (true) {
-                delay(stepMs)
-                val now = SystemClock.uptimeMillis()
-                val dt = ((now - last) / 1_000f).coerceIn(0f, 0.1f)
-                last = now
-                spinAngle.floatValue = (spinAngle.floatValue + dt * spinSpeed) % 360f
-            }
+    val spinning = animatePlatter && spinSpeed > 0.05f
+    val spinFrameMs = rememberAuraFrameTimeMs(active = spinning, targetFps = decorativeMotionFps(tier))
+    val spinState = remember {
+        object {
+            var lastMs = 0L
+            var angle = 0f
         }
     }
 
@@ -254,7 +248,19 @@ internal fun VinylTurntableStage(
                         Modifier.align(Alignment.Center)
                             .offset(x = platterOffsetX)
                             .size(platterDiameter)
-                            .graphicsLayer { rotationZ = spinAngle.floatValue }
+                            .graphicsLayer {
+                                if (spinning) {
+                                    val now = spinFrameMs.value
+                                    if (spinState.lastMs != 0L) {
+                                        val dt = ((now - spinState.lastMs) / 1_000f).coerceIn(0f, 0.1f)
+                                        spinState.angle = (spinState.angle + dt * spinSpeed) % 360f
+                                    }
+                                    spinState.lastMs = now
+                                } else {
+                                    spinState.lastMs = 0L
+                                }
+                                rotationZ = spinState.angle
+                            }
                             .clip(CircleShape)
                             .background(Color(0xFF0A0B0E)),
                         contentAlignment = Alignment.Center,

@@ -79,6 +79,7 @@ import tv.prism.ui.widgets.CoverArt
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.NowPlayingBars
 import tv.prism.ui.widgets.PrismPrimaryFirstRow
+import tv.prism.ui.widgets.ProvideAuraFrameClockIfAbsent
 import tv.prism.ui.widgets.rememberAmbience
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -118,7 +119,7 @@ internal fun AmbientGallery(
     onPrevious: (() -> Unit)? = null,
     onNext: (() -> Unit)? = null,
     touchUi: Boolean? = null,
-) {
+) = ProvideAuraFrameClockIfAbsent(active = true) {
     val c = LocalPrismColors.current
     val style = galleryStyleOf(galleryStyle)
     val deviceProfile = LocalDeviceProfile.current

@@ -96,7 +96,10 @@ import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.Glyph
+import tv.prism.ui.widgets.LocalAuraFrameClock
 import tv.prism.ui.widgets.LocalAuraMotion
+import tv.prism.ui.widgets.intervalMsToClockFps
+import tv.prism.ui.widgets.rememberAuraFrameTimeMs
 import tv.prism.ui.widgets.LocalAuraVisualTier
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PointerHoverGate
@@ -129,6 +132,26 @@ internal fun smoothMonotonicPlaybackClock(
     return sampledMs
 }
 
+internal fun computePlayheadIntervalMs(
+    visible: Boolean,
+    gallery: Boolean,
+    lyricsVisiblyMounted: Boolean,
+    hasWordLyrics: Boolean,
+    timedLyrics: Boolean,
+    controlsVisible: Boolean,
+    l2Bar: Boolean,
+    menuOpen: Boolean,
+    popupOpen: Boolean,
+    tier: AuraVisualTier,
+): Long = when {
+    !visible -> 250L
+    gallery -> if (l2Bar) 100L else 250L
+    lyricsVisiblyMounted && hasWordLyrics -> if (menuOpen || popupOpen || tier == AuraVisualTier.Lite) 33L else 0L
+    lyricsVisiblyMounted && timedLyrics -> if (menuOpen || popupOpen || tier == AuraVisualTier.Lite) 80L else 50L
+    controlsVisible || l2Bar -> if (tier == AuraVisualTier.Lite) 160L else 100L
+    else -> 250L
+}
+
 @Composable
 internal fun rememberPlaybackPosition(
     songKey: String?, position: () -> Long, playing: Boolean, readPosition: () -> Long,
@@ -137,8 +160,31 @@ internal fun rememberPlaybackPosition(
     val readSaved by rememberUpdatedState(position)
     val readCurrent by rememberUpdatedState(readPosition)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val sharedClock = LocalAuraFrameClock.current
     val clock = remember(songKey) {
         mutableLongStateOf(if (playing) readPosition() else position())
+    }
+    if (sharedClock != null) {
+        val targetFps = if (playing) intervalMsToClockFps(frameIntervalMs) else 0
+        val frameTime = rememberAuraFrameTimeMs(active = playing, targetFps = targetFps, runWhileStarted = true)
+        LaunchedEffect(songKey, playing, lifecycle, frameIntervalMs, sharedClock) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                if (playing) {
+                    clock.longValue = readCurrent()
+                    val minGapMs = (frameIntervalMs - 3L).coerceAtLeast(0L)
+                    var lastSampled = frameTime.value
+                    snapshotFlow { frameTime.value }.collect { now ->
+                        if (minGapMs <= 0L || (now - lastSampled) >= minGapMs) {
+                            lastSampled = now
+                            clock.longValue = smoothMonotonicPlaybackClock(clock.longValue, readCurrent())
+                        }
+                    }
+                } else {
+                    snapshotFlow { readSaved() }.collect { clock.longValue = it }
+                }
+            }
+        }
+        return clock
     }
     LaunchedEffect(songKey, playing, lifecycle, frameIntervalMs) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {

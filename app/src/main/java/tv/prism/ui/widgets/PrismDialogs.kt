@@ -101,27 +101,16 @@ val PrismPagePadding = 32.dp
     }
 }
 
-private const val ORBIT_FPS = 24L
-
 @Composable internal fun AuraOrbit(modifier: Modifier = Modifier, active: Boolean = true) {
     val c = LocalPrismColors.current
     val motion = LocalAuraMotion.current
     val tier = LocalAuraVisualTier.current
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val phase = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(active, motion, tier, lifecycle) {
-        if (active && motion && tier != AuraVisualTier.Lite) {
-            val stepMs = 1_000L / ORBIT_FPS
-            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                var last = SystemClock.uptimeMillis()
-                while (true) {
-                    delay(stepMs)
-                    val now = SystemClock.uptimeMillis()
-                    val dtSec = ((now - last) / 1_000f).coerceIn(0f, 0.25f)
-                    last = now
-                    phase.floatValue = (phase.floatValue + dtSec * 4f) % 360f
-                }
-            }
+    val orbiting = active && motion && tier != AuraVisualTier.Lite
+    val frameTime = rememberAuraFrameTimeMs(active = orbiting, targetFps = decorativeMotionFps(tier))
+    val orbitState = remember {
+        object {
+            var lastMs = 0L
+            var angle = 0f
         }
     }
     Box(modifier) {
@@ -136,7 +125,17 @@ private const val ORBIT_FPS = 24L
             onDrawBehind { drawCircle(halo, radius = r) }
         })
         Spacer(Modifier.fillMaxSize().graphicsLayer {
-            rotationZ = phase.floatValue
+            if (orbiting) {
+                val now = frameTime.value
+                if (orbitState.lastMs != 0L) {
+                    val dtSec = ((now - orbitState.lastMs) / 1_000f).coerceIn(0f, 0.25f)
+                    orbitState.angle = (orbitState.angle + dtSec * 4f) % 360f
+                }
+                orbitState.lastMs = now
+            } else {
+                orbitState.lastMs = 0L
+            }
+            rotationZ = orbitState.angle
         }.drawWithCache {
             val r = size.minDimension * .49f
             val mid = Offset(size.width * .5f, size.height * .5f)

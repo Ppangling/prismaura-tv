@@ -75,6 +75,7 @@ import tv.prism.playback.PlaybackPhase
 import tv.prism.playback.effectivePlaybackArtwork
 import tv.prism.playback.fallbackPlaybackArtwork
 import tv.prism.sources.MusicPlatform
+import tv.prism.ui.LocalPrismViewport
 import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.MusicArtwork
 import tv.prism.ui.widgets.SongVinylDisc
@@ -86,11 +87,15 @@ import tv.prism.ui.widgets.PlatformIcon
 import tv.prism.ui.widgets.PrismColors
 import tv.prism.ui.widgets.PrismPrimaryFirstRow
 import tv.prism.ui.widgets.calibrateAmbienceColor
+import tv.prism.ui.widgets.decorativeMotionFps
 import tv.prism.ui.widgets.headlineVisualUnits
 import tv.prism.ui.widgets.isMonoPalette
 import tv.prism.ui.widgets.rememberAmbience
+import tv.prism.ui.widgets.rememberAuraFrameTimeMs
 import kotlin.math.PI
 import kotlin.math.exp
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /* Room-04 directional convergence scrims (matching listen.css .playingSky:after):
@@ -363,20 +368,7 @@ internal fun QuietBreathingAura(
     val breathing = active && motion && tier != AuraVisualTier.Lite && allowHardwareMotion && intensity > 0.01f
     val currentBreathing = rememberUpdatedState(breathing)
     val currentIntensity = rememberUpdatedState(intensity)
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val phase = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(breathing, lifecycle) {
-        if (!breathing) return@LaunchedEffect
-        val stepMs = 1_000L / 24L
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            val startMs = android.os.SystemClock.uptimeMillis()
-            while (true) {
-                val elapsedSec = (android.os.SystemClock.uptimeMillis() - startMs) / 1_000f
-                phase.floatValue = elapsedSec * (2f * PI.toFloat() / 7.8f)
-                kotlinx.coroutines.delay(stepMs)
-            }
-        }
-    }
+    val frameTime = rememberAuraFrameTimeMs(active = breathing, targetFps = decorativeMotionFps(tier))
     Spacer(
         modifier
             .graphicsLayer {
@@ -386,7 +378,9 @@ internal fun QuietBreathingAura(
                     scaleX = 1f
                     scaleY = 1f
                 } else {
-                    val pulse = if (currentBreathing.value) sin(phase.floatValue) else 0f
+                    val pulse = if (currentBreathing.value) {
+                        sin(((frameTime.value % 7_800L) / 1_000f) * (2f * PI.toFloat() / 7.8f))
+                    } else 0f
                     alpha = (curIntensity * (1f + .09f * pulse)).coerceIn(0f, 1f)
                     val s = 1f + .035f * pulse
                     scaleX = s
@@ -555,18 +549,30 @@ internal fun PlayerBackdrop(song: Song?, centerX: Float, centerY: Float, ambient
     /* Room 06.3 restrained playback backdrop:
        1. Clean theme base c.background (#151415 dark charcoal / #F6F3EE porcelain / #101112 mono)
        2. Calibrated local cover ambience wash (dark alpha ~0.22, light ~0.11, mono = 0)
-       3. Subtle feathered cover texture behind the artwork (non-Lite, non-Mono only)
+       3. Subtle feathered cover texture behind the artwork (non-Lite, non-Mono only; radial mask baked into 64px bitmap)
        4. Smooth bottom/right convergence scrim guaranteeing crisp lyric & chrome readability. */
-    Box(Modifier.fillMaxSize().background(c.background))
-    if (isMono) return
-    AuraAmbience(
-        song = song,
-        centerX = centerX,
-        centerY = centerY,
-        modifier = Modifier.fillMaxSize().then(
-            if (ambientAlpha < .999f) Modifier.graphicsLayer { alpha = ambientAlpha } else Modifier,
-        ),
-    )
+    if (isMono) {
+        Box(Modifier.fillMaxSize().background(c.background))
+        return
+    }
+    if (tier == AuraVisualTier.Lite || Build.VERSION.SDK_INT < 29) {
+        Box(Modifier.fillMaxSize().background(c.background))
+        AuraAmbience(
+            song = song,
+            centerX = centerX,
+            centerY = centerY,
+            modifier = Modifier.fillMaxSize().then(
+                if (ambientAlpha < .999f) Modifier.graphicsLayer { alpha = ambientAlpha } else Modifier,
+            ),
+        )
+        if (tier != AuraVisualTier.Lite) {
+            Spacer(Modifier.fillMaxSize().playerConvergenceScrim(c))
+        }
+        return
+    }
+    val viewport = LocalPrismViewport.current
+    val aspectTenths = ((viewport.windowWidth.value / viewport.windowHeight.value.coerceAtLeast(1f))
+        .coerceIn(0.4f, 3.5f) * 10f).roundToInt()
     val primaryArtUrl = effectivePlaybackArtwork(song)
     val fallbackArtUrl = fallbackPlaybackArtwork(song)
     var primaryBlurFailed by remember(primaryArtUrl) { mutableStateOf(false) }
@@ -579,59 +585,54 @@ internal fun PlayerBackdrop(song: Song?, centerX: Float, centerY: Float, ambient
         hasPrimaryBlur -> primaryArtUrl
         else -> ""
     }
-    val showBlurWash = tier != AuraVisualTier.Lite &&
-        Build.VERSION.SDK_INT >= 29 &&
-        artUrl.isNotEmpty()
-    if (showBlurWash) {
-        /* 换歌时上一张先留在原地，新图解码完再换上，避免中间闪一帧黑；遮罩 Brush 在 drawWithCache 内缓存复用。 */
-        var wash by remember { mutableStateOf<Painter?>(null) }
-        val latestArtUrl by rememberUpdatedState(artUrl)
-        val context = LocalContext.current
-        val backdrop = remember(context, artUrl) {
-            ImageRequest.Builder(context).data(artUrl).size(64)
-                .allowHardware(false).transformations(CoverBlur).build()
-        }
-        val blurAlpha = (if (isLight) .08f else .14f) * ambientAlpha.coerceIn(0f, 1f)
-        AsyncImage(
-            model = backdrop,
-            contentDescription = null,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    compositingStrategy = CompositingStrategy.Offscreen
-                    alpha = blurAlpha
-                    scaleX = 1.10f
-                    scaleY = 1.10f
-                }
-                .drawWithCache {
-                    val maskCx = size.width * 0.28f
-                    val maskCy = size.height * 0.28f
-                    val maskR = maxOf(size.width * 0.52f, size.height * 0.66f).coerceAtLeast(1f)
-                    val maskBrush = Brush.radialGradient(
-                        0f to Color.Black,
-                        0.18f to Color.Black,
-                        0.94f to Color.Transparent,
-                        1f to Color.Transparent,
-                        center = Offset(maskCx, maskCy),
-                        radius = maskR,
-                    )
-                    onDrawWithContent {
-                        drawContent()
-                        drawRect(brush = maskBrush, blendMode = BlendMode.DstIn)
-                    }
-                },
-            contentScale = ContentScale.Crop,
-            placeholder = wash,
-            onSuccess = {
-                if (!useFallbackBlur) primaryBlurFailed = false
-                if (latestArtUrl == artUrl) wash = it.painter
-            },
-            onError = {
-                if (!useFallbackBlur && latestArtUrl == artUrl) primaryBlurFailed = true
-            },
+    // Cache the static backdrop stack (base + AuraAmbience + pre-masked 64px blur + convergence scrim)
+    // in a single hardware Offscreen layer so 60fps foreground lyrics/controls blit one cached texture
+    // instead of re-rasterizing 5+ fullscreen gradient passes every frame.
+    Box(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
+    ) {
+        Box(Modifier.fillMaxSize().background(c.background))
+        AuraAmbience(
+            song = song,
+            centerX = centerX,
+            centerY = centerY,
+            modifier = Modifier.fillMaxSize().then(
+                if (ambientAlpha < .999f) Modifier.graphicsLayer { alpha = ambientAlpha } else Modifier,
+            ),
         )
-    }
-    if (tier != AuraVisualTier.Lite) {
+        if (artUrl.isNotEmpty()) {
+            /* 换歌时上一张先留在原地，新图解码完再换上，避免中间闪一帧黑；径向透明遮罩按屏幕宽高比烘焙进 64px 位图。 */
+            var wash by remember { mutableStateOf<Painter?>(null) }
+            val latestArtUrl by rememberUpdatedState(artUrl)
+            val context = LocalContext.current
+            val backdrop = remember(context, artUrl, aspectTenths) {
+                ImageRequest.Builder(context).data(artUrl).size(64)
+                    .allowHardware(false).transformations(CoverBlur(aspectTenths)).build()
+            }
+            val blurAlpha = (if (isLight) .08f else .14f) * ambientAlpha.coerceIn(0f, 1f)
+            AsyncImage(
+                model = backdrop,
+                contentDescription = null,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = blurAlpha
+                        scaleX = 1.10f
+                        scaleY = 1.10f
+                    },
+                contentScale = ContentScale.FillBounds,
+                placeholder = wash,
+                onSuccess = {
+                    if (!useFallbackBlur) primaryBlurFailed = false
+                    if (latestArtUrl == artUrl) wash = it.painter
+                },
+                onError = {
+                    if (!useFallbackBlur && latestArtUrl == artUrl) primaryBlurFailed = true
+                },
+            )
+        }
         Spacer(Modifier.fillMaxSize().playerConvergenceScrim(c))
     }
 }
@@ -1142,16 +1143,31 @@ internal fun IdentityText(
     }
 }
 
-/** Runs on Coil's transformation dispatcher and caches a small, software-rendered backdrop. */
-internal object CoverBlur : Transformation {
-    override val cacheKey = "prism-cover-blur-64-v1"
+/** Runs on Coil's transformation dispatcher and caches a small, aspect-matched pre-masked backdrop. */
+internal class CoverBlur(aspectTenths: Int = 18) : Transformation {
+    private val targetAspect = (aspectTenths.coerceIn(4, 35)) / 10f
+    override val cacheKey = "prism-cover-blur-64-masked-v3-ar${aspectTenths.coerceIn(4, 35)}"
 
     override suspend fun transform(input: Bitmap, size: CoilSize): Bitmap {
-        val width = input.width
-        val height = input.height
+        val srcW = input.width
+        val srcH = input.height
+        val srcAspect = srcW.toFloat() / srcH.coerceAtLeast(1).toFloat()
+        val cropW: Int
+        val cropH: Int
+        if (srcAspect > targetAspect) {
+            cropH = srcH
+            cropW = (srcH * targetAspect).roundToInt().coerceIn(1, srcW)
+        } else {
+            cropW = srcW
+            cropH = (srcW / targetAspect).roundToInt().coerceIn(1, srcH)
+        }
+        val startX = ((srcW - cropW) / 2).coerceAtLeast(0)
+        val startY = ((srcH - cropH) / 2).coerceAtLeast(0)
+        val width = cropW
+        val height = cropH
         val pixels = IntArray(width * height)
         val horizontal = IntArray(pixels.size)
-        input.getPixels(pixels, 0, width, 0, 0, width, height)
+        input.getPixels(pixels, 0, width, startX, startY, width, height)
         val radius = 6
 
         fun blur(source: IntArray, target: IntArray, alongRows: Boolean) {
@@ -1177,6 +1193,27 @@ internal object CoverBlur : Transformation {
 
         blur(pixels, horizontal, alongRows = true)
         blur(horizontal, pixels, alongRows = false)
+
+        // Bake the screen-relative radial feather mask directly into the aspect-matched 64px bitmap
+        // so landscape TV, portrait phone, and 8:3 car strip all match the original DstIn geometry.
+        val maskCx = width * 0.28f
+        val maskCy = height * 0.28f
+        val maskR = maxOf(width * 0.52f, height * 0.66f).coerceAtLeast(1f)
+        for (y in 0 until height) {
+            val dy = (y - maskCy).toDouble()
+            val rowOffset = y * width
+            for (x in 0 until width) {
+                val dist = (hypot((x - maskCx).toDouble(), dy) / maskR).toFloat()
+                val mask = when {
+                    dist <= 0.18f -> 1f
+                    dist >= 0.94f -> 0f
+                    else -> 1f - (dist - 0.18f) / (0.94f - 0.18f)
+                }
+                val pixel = pixels[rowOffset + x]
+                val a = ((pixel ushr 24) * mask).roundToInt().coerceIn(0, 255)
+                pixels[rowOffset + x] = (a shl 24) or (pixel and 0x00FFFFFF)
+            }
+        }
         return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
     }
 }
