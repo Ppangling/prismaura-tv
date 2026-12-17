@@ -672,6 +672,8 @@ internal fun LibraryPage(
 
     val renderMainPane: @Composable ColumnScope.() -> Unit = {
         if (selectedPlaylist != null) {
+            val playlistCollectionId = "playlist:${selectedPlaylist.id}"
+            val playlistResumeIndex = actions.resolveCollectionResume?.invoke(playlistCollectionId, selectedPlaylist.songs)
             LibraryPlaylistDetailHeader(
                 selectedPlaylist = selectedPlaylist,
                 listName = sectionTitle,
@@ -702,7 +704,19 @@ internal fun LibraryPage(
                 },
                 onConfirmSelection = actions.confirmSelection,
                 onExitManage = actions.exitManage,
-                onPlayAll = { actions.playAll(matches.orEmpty()) },
+                onPlayAll = {
+                    val list = matches.orEmpty()
+                    val playFrom = actions.playCollectionAt
+                    if (!filterActive && term.isBlank() && playFrom != null) {
+                        playFrom(list, 0, playlistCollectionId)
+                    } else {
+                        actions.playAll(list)
+                    }
+                },
+                resumeIndex = playlistResumeIndex,
+                onResumeFrom = actions.playCollectionAt?.let { playFrom ->
+                    { startIdx -> playFrom(selectedPlaylist.songs, startIdx, playlistCollectionId) }
+                },
                 onToggleFind = { if (filterActive) closeFilter() else findingSong = true },
                 onEnterManage = actions.enterManage,
                 onClosePlaylist = actions.closePlaylist,

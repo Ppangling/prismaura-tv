@@ -65,6 +65,7 @@ internal object ActiveQueue {
     var index by mutableIntStateOf(-1)
     var radio by mutableStateOf(false)
     var personalRadar by mutableStateOf<PersonalRadarSession?>(null)
+    var collectionId by mutableStateOf("")
     var listenKey = ""
     var listenMs = 0L
     var listenCounted = false
@@ -93,10 +94,12 @@ internal object ActiveQueue {
         radioMode: Boolean,
         shuffle: Boolean,
         radarSession: PersonalRadarSession? = null,
+        collectionContextId: String = "",
     ) {
         preloadedNext = null
         radio = radioMode
         personalRadar = if (radioMode) null else radarSession
+        collectionId = if (radioMode || radarSession != null) "" else collectionContextId
         val nextIds = List(items.size) { newEntryId() }
         entryIds = nextIds
         entries = items

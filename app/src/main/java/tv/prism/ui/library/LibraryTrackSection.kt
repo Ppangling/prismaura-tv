@@ -102,6 +102,8 @@ internal data class LibraryPageFocus(
 internal data class LibraryPageActions(
     val playSong: (Song) -> Unit,
     val playAll: (List<Song>) -> Unit,
+    val playCollectionAt: ((songs: List<Song>, startIndex: Int, collectionId: String) -> Unit)? = null,
+    val resolveCollectionResume: ((collectionId: String, songs: List<Song>) -> Int?)? = null,
     val openSubject: (SavedSubject) -> Unit,
     val openPlaylist: (String) -> Unit,
     val closePlaylist: () -> Unit,

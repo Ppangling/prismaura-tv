@@ -130,6 +130,7 @@ internal fun MainActivity.playQueueImpl(
     index: Int = 0,
     radio: Boolean = false,
     radarSession: PersonalRadarSession? = null,
+    collectionId: String = "",
 ) {
     if (songs.isEmpty()) return
     bumpPlaybackIntent()
@@ -144,7 +145,14 @@ internal fun MainActivity.playQueueImpl(
     clearPreload()
     partyRequesters.clear()
     partyRequesterClients.clear()
-    ActiveQueue.replace(songs, index, radio, playMode == PlaybackMode.SHUFFLE, radarSession = radarSession)
+    ActiveQueue.replace(
+        songs,
+        index,
+        radio,
+        playMode == PlaybackMode.SHUFFLE,
+        radarSession = radarSession,
+        collectionContextId = collectionId,
+    )
     syncSessionQueueState()
     playAt(index, restart = true)
 }
@@ -175,11 +183,17 @@ internal fun MainActivity.playPersonalRadarImpl(
     if (queue.size - queueIndex <= 3) ensurePersonalRadarTail()
 }
 
-internal fun MainActivity.playCollectionImpl(songs: List<Song>, shuffle: Boolean = false) {
+internal fun MainActivity.playCollectionImpl(
+    songs: List<Song>,
+    shuffle: Boolean = false,
+    startIndex: Int = 0,
+    collectionId: String = "",
+) {
     if (songs.isEmpty()) return
     bumpPlaybackIntent()
     updatePreference("mode", (if (shuffle) PlaybackMode.SHUFFLE else PlaybackMode.SEQUENTIAL).id)
-    playQueue(songs, if (shuffle) songs.indices.random() else 0)
+    val index = if (shuffle) songs.indices.random() else startIndex.coerceIn(0, songs.lastIndex)
+    playQueue(songs, index = index, collectionId = collectionId)
 }
 
 /* A single pick joins the listening context instead of replacing it: insert right after
@@ -400,6 +414,9 @@ internal fun MainActivity.playAtImpl(
             if (autoplay) lifecycleScope.launch { runCatching { library.record(song) } }
             return
         }
+    }
+    if (ActiveQueue.collectionId.isNotBlank() && index in queue.indices) {
+        collectionProgress.record(ActiveQueue.collectionId, song.key, index, startAt)
     }
     /* A manual pick starts a fresh pass; an automatic skip is part of the current one. */
     if (!autoSkip) { failedSongs.clear(); autoSkipToken++; autoSkipJob?.cancel(); autoSkipJob = null }
@@ -974,6 +991,9 @@ internal fun MainActivity.saveResumeImpl() {
     val songs = queue; val index = queueIndex; val radio = ActiveQueue.radio; val recent = ActiveQueue.radioRecent
     val radar = if (radio) null else ActiveQueue.personalRadar
     val order = if (playMode == PlaybackMode.SHUFFLE && !radio) ActiveQueue.order.indices else emptyList()
+    if (ActiveQueue.collectionId.isNotBlank() && index in songs.indices) {
+        collectionProgress.record(ActiveQueue.collectionId, songs[index].key, index, position)
+    }
     resumeStore.enqueueWrite(PlaybackResume(songs, index, position, radio, recent, order,
         finished = playbackPhase == PlaybackPhase.Finished, personalRadar = radar))
 }

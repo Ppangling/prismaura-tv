@@ -60,6 +60,7 @@ import org.json.JSONObject
 import tv.prism.LoadingStatus
 import tv.prism.MainActivity
 import tv.prism.TrackMenuTarget
+import tv.prism.playBrowseCollectionAndFill
 import tv.prism.library.Song
 import tv.prism.sources.Plugin
 import tv.prism.ui.LocalPrismViewport
@@ -428,18 +429,55 @@ internal fun MainActivity.AlbumOrSheetDetailView(
                 }
             }
             Spacer(Modifier.height(if (compact) 2.dp else 10.dp))
+            val detailCollectionId = "$browseKind:$browsePluginId:${item.optString("id").ifBlank { browseTitle }}"
+            val detailResumeIndex = remember(detailCollectionId, songs, collectionProgress.revision) {
+                collectionProgress.resolveIndex(detailCollectionId, songs)
+            }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(if (compactActions) 4.dp else 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 if (hasPlayAll) {
-                    DetailPrimaryPlayButton(
-                        label = "播放全部",
-                        onClick = { onPlayAll(false) },
-                        modifier = primaryEdge,
-                        compact = compactActions,
-                    )
+                    if (detailResumeIndex != null) {
+                        DetailPrimaryPlayButton(
+                            label = "继续播放 · 第 ${detailResumeIndex + 1} 首",
+                            onClick = {
+                                playBrowseCollectionAndFill(
+                                    shuffle = false,
+                                    startIndex = detailResumeIndex,
+                                    collectionId = detailCollectionId,
+                                )
+                            },
+                            modifier = primaryEdge,
+                            compact = compactActions,
+                        )
+                        PrismAction(
+                            label = "从头播放",
+                            onClick = {
+                                playBrowseCollectionAndFill(
+                                    shuffle = false,
+                                    startIndex = 0,
+                                    collectionId = detailCollectionId,
+                                )
+                            },
+                            modifier = actionEdge,
+                            compact = compactActions,
+                        )
+                    } else {
+                        DetailPrimaryPlayButton(
+                            label = "播放全部",
+                            onClick = {
+                                playBrowseCollectionAndFill(
+                                    shuffle = false,
+                                    startIndex = 0,
+                                    collectionId = detailCollectionId,
+                                )
+                            },
+                            modifier = primaryEdge,
+                            compact = compactActions,
+                        )
+                    }
                 }
                 DetailCircleIconAction(
                     icon = if (saved) "heartFilled" else "heart",

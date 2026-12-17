@@ -581,6 +581,13 @@ internal fun MainActivity.LibraryTabHost(
             LibraryPageActions(
                 playSong = { playSingle(it) },
                 playAll = { playCollection(it) },
+                playCollectionAt = { songs, startIndex, collectionId ->
+                    playCollection(songs, shuffle = false, startIndex = startIndex, collectionId = collectionId)
+                },
+                resolveCollectionResume = { collectionId, songs ->
+                    val unusedRevision = collectionProgress.revision
+                    if (unusedRevision >= 0) collectionProgress.resolveIndex(collectionId, songs) else null
+                },
                 playShuffle = { playCollection(it, shuffle = true) },
                 openSubject = { subject ->
                     val originKey = if (subject.kind == "sheet") "sheet:${subject.key}" else "subject:${subject.key}"

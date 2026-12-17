@@ -50,6 +50,8 @@ internal fun LibraryPlaylistDetailHeader(
     onConfirmSelection: () -> Unit,
     onExitManage: () -> Unit,
     onPlayAll: () -> Unit,
+    resumeIndex: Int? = null,
+    onResumeFrom: ((Int) -> Unit)? = null,
     onToggleFind: () -> Unit,
     onEnterManage: () -> Unit,
     onClosePlaylist: () -> Unit,
@@ -67,7 +69,12 @@ internal fun LibraryPlaylistDetailHeader(
     val filteringResults = filterActive && filterTerm.isNotBlank()
     val playableCount = if (filteringResults) (filteredSongsCount ?: 0) else songsCount
     val canPlayNow = !filterPending && playableCount > 0
-    val playAllLabel = if (filteringResults) "播放结果 · $playableCount 首" else "播放全部"
+    val resumable = !filteringResults && resumeIndex != null && resumeIndex > 0 && onResumeFrom != null
+    val playAllLabel = when {
+        filteringResults -> "播放结果 · $playableCount 首"
+        resumable -> "继续播放 · 第 ${resumeIndex!! + 1} 首"
+        else -> "播放全部"
+    }
     val showEmptyBackAction = !detailCanAct && !mergedBack
     val firstActionAnchor = when {
         libraryManage -> selectAllFocus
@@ -218,7 +225,7 @@ internal fun LibraryPlaylistDetailHeader(
         } else {
             LibraryToolbarAction(
                 playAllLabel,
-                onPlayAll,
+                if (resumable) ({ onResumeFrom!!.invoke(resumeIndex!!) }) else onPlayAll,
                 headerEdges.then(
                     if (canPlayNow) {
                         Modifier.focusAnchor(headerFocus).focusProperties {
@@ -230,10 +237,19 @@ internal fun LibraryPlaylistDetailHeader(
                         }
                     } else Modifier
                 ),
-                style = LibraryActionStyle.Standard,
+                style = if (resumable) LibraryActionStyle.Primary else LibraryActionStyle.Standard,
                 enabled = canPlayNow,
                 icon = "playOutline",
             )
+            if (resumable) {
+                LibraryToolbarAction(
+                    "从头播放",
+                    onPlayAll,
+                    headerEdges,
+                    style = LibraryActionStyle.Standard,
+                    enabled = canPlayNow,
+                )
+            }
             if (canFind) {
                 LibraryToolbarAction(
                     if (filterActive) "收起查找" else findLabel,

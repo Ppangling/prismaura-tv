@@ -98,6 +98,7 @@ class MainActivity : ComponentActivity() {
     internal var lyricHeadStartMs = HEAD_START_MS
     /* Position to restore once the controller connects; -1 means nothing is waiting. */
     internal var resumePending = -1L
+    internal val collectionProgress by lazy { tv.prism.library.CollectionProgressStore(applicationContext) }
     internal var exitingAfterResumeSave = false
     internal var connection: ListenableFuture<MediaController>? = null
     internal var controller by mutableStateOf<MediaController?>(null)
@@ -423,13 +424,23 @@ class MainActivity : ComponentActivity() {
         value.lowercase().replace(Regex("[\\s·・/\\\\|（）()\\[\\]【】《》<>-]"), "")
     internal fun leaveRadio() = leaveRadioImpl()
     internal fun leavePersonalRadar() = leavePersonalRadarImpl()
-    internal fun playQueue(songs: List<Song>, index: Int = 0, radio: Boolean = false, radarSession: PersonalRadarSession? = null) =
-        playQueueImpl(songs, index, radio, radarSession)
+    internal fun playQueue(
+        songs: List<Song>,
+        index: Int = 0,
+        radio: Boolean = false,
+        radarSession: PersonalRadarSession? = null,
+        collectionId: String = "",
+    ) = playQueueImpl(songs, index, radio, radarSession, collectionId)
     internal fun playPersonalRadar(
         plugin: Plugin, songs: List<Song>, startIndex: Int = 0,
         loadedPage: Int = 1, hasMore: Boolean = true, shuffle: Boolean = false,
     ) = playPersonalRadarImpl(plugin, songs, startIndex, loadedPage, hasMore, shuffle)
-    internal fun playCollection(songs: List<Song>, shuffle: Boolean = false) = playCollectionImpl(songs, shuffle)
+    internal fun playCollection(
+        songs: List<Song>,
+        shuffle: Boolean = false,
+        startIndex: Int = 0,
+        collectionId: String = "",
+    ) = playCollectionImpl(songs, shuffle, startIndex, collectionId)
     internal fun playSingle(song: Song) = playSingleImpl(song)
     internal fun playAlternateSource(
         original: Song, candidateSong: Song, matchesRecording: Boolean = false,

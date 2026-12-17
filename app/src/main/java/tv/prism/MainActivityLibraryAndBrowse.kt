@@ -302,7 +302,11 @@ internal const val PLAY_ALL_PAGE_PACING_MS = 500L
  * [CallPriority.BACKGROUND] with [PLAY_ALL_PAGE_PACING_MS] inter-page pacing to avoid upstream
  * rate limits. Automatically cancels the moment any new playback intent occurs.
  */
-internal fun MainActivity.playBrowseCollectionAndFill(shuffle: Boolean = false) {
+internal fun MainActivity.playBrowseCollectionAndFill(
+    shuffle: Boolean = false,
+    startIndex: Int = 0,
+    collectionId: String = "",
+) {
     val initialSongs = browseSongs.toList()
     if (initialSongs.isEmpty()) return
     val item = browseItem
@@ -311,7 +315,7 @@ internal fun MainActivity.playBrowseCollectionAndFill(shuffle: Boolean = false) 
     val hasMore = browseMore
     val detailGen = browseGeneration
     val plugin = plugins.state.value.plugins.firstOrNull { it.id == browsePluginId }
-    playCollection(initialSongs, shuffle = shuffle)
+    playCollection(initialSongs, shuffle = shuffle, startIndex = startIndex, collectionId = collectionId)
     if (hasMore && item != null && plugin != null) {
         startBrowseQueueBackgroundFill(
             plugin = plugin,
@@ -956,6 +960,12 @@ internal fun MainActivity.buildPlaybackDiagnosticsSnapshotImpl(): PlaybackDiagno
         else -> original.sourceLabel
     }
     val tier = playingQuality.ifBlank { if (original != null) tierFor(active) else "" }
+    val loudnessSnap = loudnessDiagnostics ?: tv.prism.playback.LoudnessProcessingSnapshot(
+        enabled = loudnessNormalization,
+        status = if (loudnessNormalization) tv.prism.playback.LoudnessDiagnosticStatus.WAITING_METADATA
+        else tv.prism.playback.LoudnessDiagnosticStatus.DISABLED,
+        targetLufs = loudnessTargetLufs,
+    )
     return PlaybackDiagnosticsSnapshot(
         phase = playbackPhase.name,
         isPlaying = playing && playbackState != Player.STATE_IDLE && playbackState != Player.STATE_ENDED,
@@ -963,6 +973,7 @@ internal fun MainActivity.buildPlaybackDiagnosticsSnapshotImpl(): PlaybackDiagno
         sourceRoute = route,
         qualityTier = tier,
         audioFormat = audioFormatSnapshot,
+        loudness = loudnessSnap,
     )
 }
 
@@ -1043,6 +1054,7 @@ internal fun MainActivity.reloadBackedStateImpl() {
     songTier.clear()
     unsupportedTiers.clear()
     pinnedSources.reload()
+    collectionProgress.clearAll()
     AppPreferences.purgeLegacyDisplayPreferences(this)
     applyAppPreferences(AppPreferences.load(this), onPartyChanged = true)
     if (playMode !in setOf(tv.prism.playback.PlaybackMode.SEQUENTIAL, tv.prism.playback.PlaybackMode.SHUFFLE)) {
