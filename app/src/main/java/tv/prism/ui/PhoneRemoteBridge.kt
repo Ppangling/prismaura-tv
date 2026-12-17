@@ -246,6 +246,25 @@ internal fun MainActivity.openPhoneRemoteHub(
                         if (play) playSingle(song) else enqueueSong(song, next)
                     }
                 },
+                selectWithResult = { clientId, generation, key, play, next, guest ->
+                    if (effectivePartyMode()) {
+                        require(!play) { "聚会点歌模式不能切歌，请点歌或插播下一首" }
+                        val ps = partySearchFor(clientId)
+                        require(generation == ps.session.generation) { "搜索结果已更新，请重新选择" }
+                        val song = ps.results.firstOrNull { it.key == key } ?: error("这首歌已不在搜索结果中，请重新搜索")
+                        val res = enqueuePartySong(song, next, guest, clientId)
+                        org.json.JSONObject().apply {
+                            put("ok", true)
+                            if (res.entryId.isNotEmpty()) put("entryId", res.entryId)
+                            if (res.songsAhead != null) put("songsAhead", res.songsAhead)
+                        }
+                    } else {
+                        require(searchType == "music" && generation == searchSession.generation) { "搜索结果已更新，请重新选择" }
+                        val song = results.firstOrNull { it.key == key } ?: error("这首歌已不在搜索结果中，请重新搜索")
+                        if (play) playSingle(song) else enqueueSong(song, next)
+                        null
+                    }
+                },
                 more = { clientId ->
                     if (effectivePartyMode()) {
                         val ps = partySearchFor(clientId)

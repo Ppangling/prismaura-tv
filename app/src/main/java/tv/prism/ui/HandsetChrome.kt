@@ -99,6 +99,7 @@ internal fun HandsetPageTitleBar(
     onOpenQueue: (() -> Unit)? = null,
     showQueue: Boolean = false,
     partyMode: Boolean = false,
+    connectedCount: Int = 0,
 ) {
     val title = when (page) {
         "home" -> "首页"
@@ -123,10 +124,16 @@ internal fun HandsetPageTitleBar(
             modifier = Modifier.weight(1f),
         )
         if (onOpenPhone != null) {
+            val remoteDesc = when {
+                partyMode && connectedCount > 0 -> "聚会点歌 · $connectedCount"
+                partyMode -> "聚会点歌"
+                connectedCount > 0 -> "手机遥控 · $connectedCount"
+                else -> "手机遥控"
+            }
             HandsetHeaderIconButton(
                 icon = if (partyMode) "party" else "remote",
-                description = if (partyMode) "聚会点歌" else "手机遥控",
-                tint = if (partyMode) c.accent else c.foreground.copy(alpha = 0.84f),
+                description = remoteDesc,
+                tint = if (partyMode || connectedCount > 0) c.accent else c.foreground.copy(alpha = 0.84f),
                 onClick = onOpenPhone,
             )
         }

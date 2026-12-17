@@ -55,6 +55,7 @@ internal class PhoneRemoteCommands(
         val more: (clientId: String) -> Unit,
         val type: (String) -> Unit,
         val source: (clientId: String, id: String) -> Unit,
+        val selectWithResult: ((clientId: String, generation: Int, key: String, play: Boolean, next: Boolean, guest: String) -> JSONObject?)? = null,
     )
 
     data class App(
@@ -810,7 +811,18 @@ internal class PhoneRemoteCommands(
                     val placement = if (play) "next" else payload.getString("placement")
                     require(placement == "next" || placement == "last") { "未知队列操作" }
                     val guest = truncateCodePoints(payload.optString("guest").trim(), 12)
-                    search.select(clientId, payload.getInt("generation"), payload.getString("key"), play, placement == "next", guest)
+                    val custom = search.selectWithResult?.invoke(
+                        clientId,
+                        payload.getInt("generation"),
+                        payload.getString("key"),
+                        play,
+                        placement == "next",
+                        guest,
+                    )
+                    if (custom != null) return@withContext custom.toString()
+                    if (search.selectWithResult == null) {
+                        search.select(clientId, payload.getInt("generation"), payload.getString("key"), play, placement == "next", guest)
+                    }
                 }
                 "searchMore" -> search.more(clientId)
                 "searchType" -> search.type(value)

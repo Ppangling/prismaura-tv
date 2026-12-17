@@ -135,8 +135,8 @@ private fun truncateGuestName(raw: String, maxCodePoints: Int = 12): String {
     return text.substring(0, text.offsetByCodePoints(0, maxCodePoints))
 }
 
-internal fun MainActivity.enqueuePartySongImpl(song: Song, next: Boolean, guest: String, clientId: String = "") {
-    if (ActiveQueue.radio) leaveRadio()
+internal fun MainActivity.enqueuePartySongImpl(song: Song, next: Boolean, guest: String, clientId: String = ""): PartyEnqueueResult {
+    // Keep active Radio alive so radio seamlessly resumes after all guest requests finish (never auto-enable radio).
     if (ActiveQueue.personalRadar != null) leavePersonalRadar()
     val cleanGuest = truncateGuestName(guest, 12)
     if (partyRequesters.size > 128 || partyRequesterClients.size > 128) {
@@ -148,12 +148,13 @@ internal fun MainActivity.enqueuePartySongImpl(song: Song, next: Boolean, guest:
     val wasFinished = playbackPhase == PlaybackPhase.Finished
     if (wasEmpty) {
         playQueue(listOf(song))
-        ActiveQueue.entryIdAt(0)?.let { entryId ->
+        val entryId = ActiveQueue.entryIdAt(0).orEmpty()
+        if (entryId.isNotEmpty()) {
             if (cleanGuest.isNotEmpty()) partyRequesters[entryId] = cleanGuest else partyRequesters.remove(entryId)
             if (clientId.isNotBlank()) partyRequesterClients[entryId] = clientId else partyRequesterClients.remove(entryId)
         }
-        partyRequestNotice = PartyRequestNotice(++partyRequestToken, song.title, song.artist, cleanGuest, next = false)
-        return
+        partyRequestNotice = PartyRequestNotice(++partyRequestToken, song.title, song.artist, cleanGuest, next = false, songsAhead = 0)
+        return PartyEnqueueResult(entryId = entryId, songsAhead = 0)
     }
     if (!wasFinished && queue.getOrNull(queueIndex)?.key == song.key) {
         error("《${song.title}》正在播放中")
@@ -169,7 +170,21 @@ internal fun MainActivity.enqueuePartySongImpl(song: Song, next: Boolean, guest:
             error("《${song.title}》已在待播队列中")
         }
     }
-    val target = ActiveQueue.enqueueEntry(song, next)
+    // When Radio is active and this is a regular guest request (not play-next), place it right after
+    // any already-queued guest requests and ahead of auto-appended radio recommendations.
+    val radioAnchorIndex = if (ActiveQueue.radio && !next && !wasFinished && queueIndex in queue.indices) {
+        var anchor = queueIndex
+        for (idx in (queueIndex + 1) until queue.size) {
+            val id = ActiveQueue.entryIdAt(idx)
+            if (id != null && (id in partyRequesterClients || id in partyRequesters)) {
+                anchor = idx
+            } else {
+                break
+            }
+        }
+        anchor
+    } else null
+    val target = ActiveQueue.enqueueEntry(song, next, insertAfterIndex = radioAnchorIndex)
     if (target < 0) {
         error("《${song.title}》正在播放中")
     }
@@ -178,7 +193,8 @@ internal fun MainActivity.enqueuePartySongImpl(song: Song, next: Boolean, guest:
         partyRequesters.keys.retainAll(activeIds)
         partyRequesterClients.keys.retainAll(activeIds)
     }
-    ActiveQueue.entryIdAt(target)?.let { entryId ->
+    val entryId = ActiveQueue.entryIdAt(target).orEmpty()
+    if (entryId.isNotEmpty()) {
         if (cleanGuest.isNotEmpty()) partyRequesters[entryId] = cleanGuest else partyRequesters.remove(entryId)
         if (clientId.isNotBlank()) partyRequesterClients[entryId] = clientId else partyRequesterClients.remove(entryId)
     }
@@ -188,7 +204,18 @@ internal fun MainActivity.enqueuePartySongImpl(song: Song, next: Boolean, guest:
     if (wasFinished && target >= 0) {
         playAt(target, openPlayer = false)
     }
-    partyRequestNotice = PartyRequestNotice(++partyRequestToken, song.title, song.artist, cleanGuest, next = next)
+    val songsAhead: Int? = when {
+        wasFinished -> 0
+        playMode == tv.prism.playback.PlaybackMode.REPEAT_ONE && !ActiveQueue.radio -> null
+        else -> {
+            val updatedOrder = playbackIndices()
+            val curPos = updatedOrder.indexOf(queueIndex)
+            val targetPos = updatedOrder.indexOf(target)
+            if (curPos >= 0 && targetPos > curPos) targetPos - curPos - 1 else null
+        }
+    }
+    partyRequestNotice = PartyRequestNotice(++partyRequestToken, song.title, song.artist, cleanGuest, next = next, songsAhead = songsAhead)
+    return PartyEnqueueResult(entryId = entryId, songsAhead = songsAhead)
 }
 
 private fun MainActivity.publishResolvedSyncNotice(notice: tv.prism.sources.SyncRowNotice?) {
@@ -427,7 +454,7 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
         ?: (if (resolving?.isActive == true) effectivePlayIntent() else (playing && playbackState != Player.STATE_ENDED))
     val positionSnap = mvState?.position ?: positionMs
     val durationSnap = mvState?.duration ?: durationMs
-    val qualitySnap = playingQuality.ifBlank { tierFor(stream) }
+    val qualitySnap = playingQuality.ifBlank { if (playbackPhase.loading) "" else tierFor(stream) }
     val streamFormatSnap = streamFormat
     val modeSnap = playMode.id
     val radioActiveSnap = ActiveQueue.radio

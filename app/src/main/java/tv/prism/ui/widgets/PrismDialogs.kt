@@ -211,11 +211,16 @@ internal fun PartyRequestOverlay(
                 .padding(end = endPadding, bottom = bottomPadding),
         ) {
             if (item != null) {
+                val waitSuffix = when (val ahead = item.songsAhead) {
+                    null -> ""
+                    0 -> if (item.next) "" else " · 下一首播放"
+                    else -> " · 前面还有 $ahead 首"
+                }
                 val badge = when {
                     item.guest.isNotBlank() && item.next -> "${item.guest} 插播下一首"
-                    item.guest.isNotBlank() -> "${item.guest} 点歌"
+                    item.guest.isNotBlank() -> "${item.guest} 点歌$waitSuffix"
                     item.next -> "插播下一首"
-                    else -> "新点歌"
+                    else -> "新点歌$waitSuffix"
                 }
                 val meta = item.artist.takeIf { it.isNotBlank() && it != "未知歌手" }.orEmpty()
                 Row(

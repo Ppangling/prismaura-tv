@@ -450,7 +450,7 @@ class MainActivity : ComponentActivity() {
     internal fun enqueueSong(song: Song, next: Boolean) = enqueueSongImpl(song, next)
     internal fun partySearch(clientId: String, query: String, append: Boolean = false) = partySearchImpl(clientId, query, append)
     internal fun changePartySearchSource(clientId: String, id: String) = changePartySearchSourceImpl(clientId, id)
-    internal fun enqueuePartySong(song: Song, next: Boolean, guest: String, clientId: String = "") =
+    internal fun enqueuePartySong(song: Song, next: Boolean, guest: String, clientId: String = ""): PartyEnqueueResult =
         enqueuePartySongImpl(song, next, guest, clientId)
     internal fun removeQueueItem(index: Int) = removeQueueItemImpl(index)
     internal suspend fun radioCandidates(): Pair<List<Song>, Boolean> = radioCandidatesImpl()

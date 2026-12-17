@@ -486,7 +486,8 @@ function renderPartyQueue(s: RemoteSnapshot){
   var songs = (s && s.queueSongs) || [];
   var current = (s.queueIndex || 1) - 1;
   $("party-queue-count").textContent = s.queueSize ? ("共 " + s.queueSize + " 首") : "空队列";
-  var sig = JSON.stringify([current, songs]);
+  var predictableOrder = s.mode !== "repeat_one" || !!s.radioActive;
+  var sig = JSON.stringify([current, predictableOrder, songs]);
   if (sig === playbackState.partyQueueSignature) return;
   playbackState.partyQueueSignature = sig;
   if (!songs.length){
@@ -498,12 +499,14 @@ function renderPartyQueue(s: RemoteSnapshot){
     var pos = song.position == null ? idx : Number(song.position);
     var isNow = pos === current;
     var isPlayed = pos < current;
+    var ahead = (!isNow && !isPlayed && predictableOrder && current >= 0) ? (pos - current - 1) : -1;
+    var waitLabel = isNow ? "播放中" : isPlayed ? "已播" : ahead === 0 ? "下一首" : (ahead > 0 && song.mine ? ("前面还有 " + ahead + " 首") : "");
     return '<div class="party-q-row' + (isNow ? ' on' : isPlayed ? ' played' : '') + '">'
       + '<span class="party-q-num">' + (isNow ? '♪' : (pos + 1)) + '</span>'
       + '<div class="party-q-copy"><strong>' + esc(song.title || "未知歌曲") + '</strong>'
       + '<small>' + esc(song.artist || "未知歌手") + '</small></div>'
       + (song.guest ? '<span class="party-q-guest">' + esc(song.guest) + '</span>' : '')
-      + (isNow ? '<span class="party-q-guest">播放中</span>' : isPlayed ? '<span class="party-q-guest muted">已播</span>' : '')
+      + (waitLabel ? '<span class="party-q-guest' + (isPlayed ? ' muted' : '') + '">' + waitLabel + '</span>' : '')
       + (!isNow && !isPlayed && song.mine ? '<button type="button" class="party-q-del" data-party-remove-index="' + idx + '" data-party-remove-key="' + esc(song.key || "") + '" data-party-remove-entry="' + esc(song.entryId || "") + '" data-party-remove-title="' + esc(song.title || "歌曲") + '">移除</button>' : '')
       + '</div>';
   }).join("");

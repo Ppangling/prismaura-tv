@@ -126,7 +126,7 @@ internal object ActiveQueue {
         return target
     }
 
-    fun enqueueEntry(song: Song, next: Boolean): Int {
+    fun enqueueEntry(song: Song, next: Boolean, insertAfterIndex: Int? = null): Int {
         val current = entries.getOrNull(index)?.key
         if (current == song.key) return -1
         val upcomingSet: Set<Int> = if (!radio && order.indices.size == entries.size) {
@@ -139,23 +139,34 @@ internal object ActiveQueue {
         val nextEntries = ArrayList<Song>(entries.size + 1)
         val nextIds = ArrayList<String>(entries.size + 1)
         var removedBeforeCurrent = 0
+        var removedBeforeAnchor = 0
+        val anchorIndex = insertAfterIndex?.takeIf { !next && it in entries.indices }
         for (i in entries.indices) {
             val item = entries[i]
             if (i in upcomingSet && item.key == song.key) {
                 if (i < index) removedBeforeCurrent++
+                if (anchorIndex != null && i <= anchorIndex) removedBeforeAnchor++
                 continue
             }
             nextEntries.add(item)
             nextIds.add(entryIds.getOrNull(i) ?: newEntryId())
         }
         val adjustedCurrent = if (index in entries.indices) index - removedBeforeCurrent else index
-        val at = if (next && adjustedCurrent in nextEntries.indices) adjustedCurrent + 1 else nextEntries.size
+        val at = when {
+            next && adjustedCurrent in nextEntries.indices -> adjustedCurrent + 1
+            anchorIndex != null -> (anchorIndex - removedBeforeAnchor + 1).coerceIn(0, nextEntries.size)
+            else -> nextEntries.size
+        }
         nextEntries.add(at, song)
         nextIds.add(at, newEntryId())
         entryIds = nextIds
         entries = nextEntries
         index = if (adjustedCurrent < 0) 0 else adjustedCurrent
-        order = order.updated(nextEntries.map { it.key }, nextIds).placed(at, index, next)
+        order = if (anchorIndex != null) {
+            order.updated(nextEntries.map { it.key }, nextIds).placed(at, (at - 1).coerceAtLeast(index), next = true)
+        } else {
+            order.updated(nextEntries.map { it.key }, nextIds).placed(at, index, next)
+        }
         return at
     }
 

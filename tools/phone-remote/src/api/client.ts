@@ -11,6 +11,8 @@ interface ActionResult {
   message?: string;
   token?: string;
   next?: number;
+  entryId?: string;
+  songsAhead?: number;
   candidates?: Array<{ title: string; artist: string; album: string; duration: string }>;
   taskKey?: string;
   taskRevision?: number;

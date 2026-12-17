@@ -35,6 +35,12 @@ internal data class PartyRequestNotice(
     val artist: String,
     val guest: String,
     val next: Boolean,
+    val songsAhead: Int? = null,
+)
+
+internal data class PartyEnqueueResult(
+    val entryId: String = "",
+    val songsAhead: Int? = null,
 )
 
 internal data class PreloadedTrack(

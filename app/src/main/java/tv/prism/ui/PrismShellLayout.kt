@@ -214,6 +214,7 @@ internal fun MainActivity.PrismShellLayout(
                                         },
                                         showQueue = queue.isNotEmpty(),
                                         partyMode = partyMode,
+                                        connectedCount = phoneSessions.remoteConnectedCount,
                                     )
                                 }
                             } else if (recordPage) {
@@ -738,7 +739,13 @@ private fun MainActivity.ShellTopNavBar(
                     )
                 }
                 if (showRemotePill) {
-                    val remoteLabel = if (partyMode) "聚会点歌" else "手机遥控"
+                    val connectedCount = phoneSessions.remoteConnectedCount
+                    val remoteLabel = when {
+                        partyMode && connectedCount > 0 -> "聚会点歌 · $connectedCount"
+                        partyMode -> "聚会点歌"
+                        connectedCount > 0 -> "手机遥控 · $connectedCount"
+                        else -> "手机遥控"
+                    }
                     ShellTopRemoteButton(
                         icon = if (partyMode) "party" else "remote",
                         label = remoteLabel,
