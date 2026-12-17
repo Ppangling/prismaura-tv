@@ -140,11 +140,16 @@ fun PrismHero(
                             Text(if (playing) "正在播放" else "继续播放", color = if (playing) c.accent else c.muted, fontSize = 11.sp, letterSpacing = .4.sp)
                             if (favorite) {
                                 Spacer(Modifier.weight(1f))
-                                /* A saved song is a state, not a task: a filled heart says it
-                                   without another focus target. Toggling stays in the player
-                                   and the mini bar. */
-                                Glyph("heartFilled", Modifier.size(18.dp), c.accent)
                             }
+                            /* A saved song is a state, not a task: a filled heart says it
+                               without another focus target. Toggling stays in the player
+                               and the mini bar. */
+                            FavoriteHeartBadge(
+                                favorite = favorite,
+                                itemKey = song.key,
+                                color = c.accent,
+                                size = 18.dp,
+                            )
                         }
                     } else {
                         Text(if (hasSources) "探索音乐  →" else "连接音乐世界  →", color = c.accent, fontSize = 12.sp, letterSpacing = .4.sp)

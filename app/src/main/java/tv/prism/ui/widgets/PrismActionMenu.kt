@@ -394,6 +394,7 @@ private fun ActionMenuRow(
         else -> c.foreground.copy(alpha = 0.82f)
     }
     val resolvedIcon = if (action.icon == "play") "playOutline" else action.icon
+    val heartMotion = rememberFavoriteHeartMotion(resolvedIcon, motion = motion)
     Row(
         modifier
             .fillMaxWidth()
@@ -416,6 +417,7 @@ private fun ActionMenuRow(
             .tvClickable(
                 onClick = {
                     if (!action.enabled) return@tvClickable
+                    heartMotion?.onUserToggle()
                     if (motion && tier != AuraVisualTier.Lite) {
                         scope.launch {
                             press.snapTo(.975f)
@@ -435,8 +437,19 @@ private fun ActionMenuRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(11.dp),
     ) {
-        Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-            Glyph(resolvedIcon, Modifier.size(18.dp), iconColor)
+        Box(
+            Modifier
+                .size(20.dp)
+                .favoriteHeartBurst(heartMotion, accentColor = c.accent, radiusScale = 1.25f),
+            contentAlignment = Alignment.Center,
+        ) {
+            Glyph(
+                resolvedIcon,
+                Modifier
+                    .size(18.dp)
+                    .favoriteHeartScale(heartMotion),
+                iconColor,
+            )
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(

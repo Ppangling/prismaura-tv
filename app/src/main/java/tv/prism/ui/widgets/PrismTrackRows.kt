@@ -64,40 +64,6 @@ private fun VipBadge(modifier: Modifier = Modifier) {
     }
 }
 
-@Composable fun PrismSongRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val c = LocalPrismColors.current
-    var focused by remember { mutableStateOf(false) }
-    val visualFocused = rememberVisualFocusActive(focused)
-    Row(modifier.fillMaxWidth().height(52.dp)
-        .onFocusChanged { focused = it.isFocused }
-        .prismRowVisual(focused = focused, cornerRadius = 8.dp)
-        .tvClickable(onClick = onClick, role = Role.Button).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("%02d".format(index + 1), color = c.muted, fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"), modifier = Modifier.width(35.dp))
-        CoverArt(song, Modifier.size(42.dp), sampleSize = 128)
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(song.title, color = c.foreground, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false).focusedMarquee(visualFocused))
-                if (song.isVip) { Spacer(Modifier.width(6.dp)); VipBadge() }
-            }
-            Text(song.artist, color = c.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        PlatformIcon(song.platform, Modifier.size(22.dp))
-        Spacer(Modifier.width(12.dp))
-        if (!currentPrismViewport().isCompactBody) {
-            Text(
-                song.album,
-                color = c.muted,
-                fontSize = 12.sp,
-                maxLines = 1,
-                modifier = Modifier.width(130.dp).focusedMarquee(visualFocused),
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
 @Composable
 fun PrismQueueRow(song: Song, index: Int, current: Boolean, modifier: Modifier = Modifier, onLongPress: (() -> Unit)? = null, favorite: Boolean = false, showMv: Boolean = false, subtitle: String = song.artist, onClick: () -> Unit) {
     val c = LocalPrismColors.current
@@ -134,7 +100,12 @@ fun PrismQueueRow(song: Song, index: Int, current: Boolean, modifier: Modifier =
             }
         }
         Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) {
-            if (favorite) Glyph("heartFilled", Modifier.size(18.dp).semantics { contentDescription = "已收藏" }, c.accent)
+            FavoriteHeartBadge(
+                favorite = favorite,
+                itemKey = song.key,
+                color = c.accent,
+                size = 18.dp,
+            )
         }
         Text(song.durationLabel, Modifier.width(40.dp), color = c.muted, fontSize = 11.sp, style = TextStyle(fontFeatureSettings = "tnum"), textAlign = TextAlign.End, maxLines = 1)
         if (onLongPress != null && (touchFirst || rowHovered)) {
@@ -381,13 +352,13 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
                     modifier = Modifier.padding(end = 4.dp),
                 )
             }
-            if (favorite) {
-                Glyph(
-                    "heartFilled",
-                    Modifier.padding(horizontal = 3.dp).size(15.dp).semantics { contentDescription = "已收藏" },
-                    c.accent,
-                )
-            }
+            FavoriteHeartBadge(
+                favorite = favorite,
+                itemKey = song.key,
+                color = c.accent,
+                size = 15.dp,
+                modifier = Modifier.padding(horizontal = 3.dp),
+            )
             if (onLongPress != null && selected == null && (touchFirst || rowHovered)) {
                 val currentLongPress by rememberUpdatedState(onLongPress)
                 Box(
@@ -462,13 +433,12 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
             )
         }
         Box(Modifier.width(ColFav), contentAlignment = Alignment.Center) {
-            if (favorite) {
-                Glyph(
-                    "heartFilled",
-                    Modifier.size(15.dp).semantics { contentDescription = "已收藏" },
-                    c.accent.copy(alpha = if (visualFocused) 1f else .85f),
-                )
-            }
+            FavoriteHeartBadge(
+                favorite = favorite,
+                itemKey = song.key,
+                color = c.accent.copy(alpha = if (visualFocused) 1f else .85f),
+                size = 15.dp,
+            )
         }
         if (showDuration) {
             Text(
