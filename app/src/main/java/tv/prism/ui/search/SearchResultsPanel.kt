@@ -174,6 +174,17 @@ internal fun ColumnScope.SearchResults(
     } else ""
     val showStatusRow = (!hideStatusBar && (activeCount > 0 || inlineProgress.isNotBlank())) ||
         (hideStatusBar && inlineProgress.isNotBlank())
+    var musicRowFocused by remember(searchType, keyword) { mutableStateOf(false) }
+    val statusBarHostsHint = showStatusRow &&
+        !hideStatusBar &&
+        !inTouchMode &&
+        viewport.isExpandedWidth &&
+        searchType == "music"
+    val statusLongPressHintAlpha = tv.prism.ui.widgets.rememberDelayedFocusHint(
+        activeFocused = tv.prism.ui.widgets.rememberVisualFocusActive(musicRowFocused) && inlineProgress.isBlank(),
+        enabled = statusBarHostsHint,
+        delayMs = 300L,
+    )
 
     Spacer(Modifier.height(if (hideStatusBar) 6.dp else 12.dp))
     if (showStatusRow) {
@@ -211,15 +222,41 @@ internal fun ColumnScope.SearchResults(
             }
             if (inlineProgress.isNotBlank()) {
                 SearchInlineProgressPill(inlineProgress)
-            } else if (state.sourceSummary.isNotBlank() && !hideStatusBar) {
-                Text(
-                    text = state.sourceSummary,
-                    color = c.muted,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = if (viewport.isCompactBody) 140.dp else 240.dp),
-                )
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                ) {
+                    if (statusBarHostsHint && statusLongPressHintAlpha > 0.001f) {
+                        Text(
+                            text = "长按更多",
+                            color = c.muted.copy(alpha = 0.88f),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.graphicsLayer { alpha = statusLongPressHintAlpha },
+                        )
+                        if (state.sourceSummary.isNotBlank() && !hideStatusBar) {
+                            Box(
+                                Modifier
+                                    .width(1.dp)
+                                    .height(10.dp)
+                                    .graphicsLayer { alpha = statusLongPressHintAlpha }
+                                    .background(c.line),
+                            )
+                        }
+                    }
+                    if (state.sourceSummary.isNotBlank() && !hideStatusBar) {
+                        Text(
+                            text = state.sourceSummary,
+                            color = c.muted,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = if (viewport.isCompactBody) 140.dp else 240.dp),
+                        )
+                    }
+                }
             }
         }
     }
@@ -492,38 +529,42 @@ internal fun ColumnScope.SearchResults(
                     horizontalArrangement = Arrangement.spacedBy(if (cols > 1) 22.dp else 0.dp),
                 ) {
                     indices.forEachIndexed { colIdx, songIndex ->
-                        val song = results[songIndex]
-                        val rowFocus = songRequester(songIndex)
-                        if (tabActive) focus.registerTrack(song, rowFocus)
-                        SearchTrackRow(
-                            song = song,
-                            onClick = { onPlay(song) },
-                            onMore = { onTrackMenu(song) },
-                            current = state.currentSongKey == song.key,
-                            local = songIndex < clampedLocal,
-                            favorite = song.key in state.favoriteKeys,
-                            showMv = song.pluginId in state.mvCapableIds,
-                            showDuration = state.showDuration,
-                            highlight = keyword,
-                            compact = viewport.isCompactBody || carHorizontalCards,
-                            showAlbumColumn = !viewport.isCompactBody && !carHorizontalCards && cols == 1,
-                            modifier = (if (songIndex == 0) Modifier.focusAnchor(focus.entry)
-                            else Modifier.focusRequester(rowFocus))
-                                .weight(1f)
-                                .keepFocusVisible()
-                                .focusProperties {
-                                    if (visualRowIdx == 0) upTo(focus.chip, focus.input)
-                                    if (colIdx == 0) left = FocusRequester.Cancel
-                                    if (colIdx == indices.lastIndex) right = FocusRequester.Cancel
-                                }
-                                .then(focus.stepMusicRows(visualRowIdx, colIdx, allVisualRows, ::songRequester))
-                                .onFocusChanged {
-                                    if (songIndex == 0) focus.onEntryFocusChanged(it.isFocused)
-                                    if (it.isFocused) {
-                                        focus.memory.value = Triple(rowFocus, lazyRowIdx, colIdx)
+                        key(resultKeys[songIndex]) {
+                            val song = results[songIndex]
+                            val rowFocus = songRequester(songIndex)
+                            if (tabActive) focus.registerTrack(song, rowFocus)
+                            SearchTrackRow(
+                                song = song,
+                                onClick = { onPlay(song) },
+                                onMore = { onTrackMenu(song) },
+                                current = state.currentSongKey == song.key,
+                                local = songIndex < clampedLocal,
+                                favorite = song.key in state.favoriteKeys,
+                                showMv = song.pluginId in state.mvCapableIds,
+                                showDuration = state.showDuration,
+                                highlight = keyword,
+                                compact = viewport.isCompactBody || carHorizontalCards,
+                                showAlbumColumn = !viewport.isCompactBody && !carHorizontalCards && cols == 1,
+                                inlineLongPressHint = !statusBarHostsHint,
+                                modifier = (if (songIndex == 0) Modifier.focusAnchor(focus.entry)
+                                else Modifier.focusRequester(rowFocus))
+                                    .weight(1f)
+                                    .keepFocusVisible()
+                                    .focusProperties {
+                                        if (visualRowIdx == 0) upTo(focus.chip, focus.input)
+                                        if (colIdx == 0) left = FocusRequester.Cancel
+                                        if (colIdx == indices.lastIndex) right = FocusRequester.Cancel
                                     }
-                                },
-                        )
+                                    .then(focus.stepMusicRows(visualRowIdx, colIdx, allVisualRows, ::songRequester))
+                                    .onFocusChanged {
+                                        if (songIndex == 0) focus.onEntryFocusChanged(it.isFocused)
+                                        if (it.isFocused) {
+                                            musicRowFocused = true
+                                            focus.memory.value = Triple(rowFocus, lazyRowIdx, colIdx)
+                                        }
+                                    },
+                            )
+                        }
                     }
                     repeat(cols - indices.size) {
                         Spacer(Modifier.weight(1f))
@@ -539,6 +580,7 @@ internal fun ColumnScope.SearchResults(
                     Modifier
                         .weight(1f)
                         .padding(top = 2.dp, bottom = 10.dp)
+                        .onFocusChanged { if (!it.hasFocus) musicRowFocused = false }
                         .viewportScrollFade(focus.list)
                         .graphicsLayer { alpha = revealAlpha.value },
                     state = focus.list,

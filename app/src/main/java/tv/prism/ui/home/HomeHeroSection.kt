@@ -173,6 +173,8 @@ internal fun HomeHeroSection(
     onOpenSearch: (() -> Unit)? = null,
     onDiscover: (() -> Unit)? = null,
     sessionRestored: Boolean = false,
+    fillStoryWidth: Boolean = false,
+    rightTarget: (() -> Boolean)? = null,
 ) {
     val c = LocalPrismColors.current
     val viewport = LocalPrismViewport.current
@@ -205,13 +207,15 @@ internal fun HomeHeroSection(
     val discoverBtnFocus = remember { FocusRequester() }
 
     val storyWidthFraction = when {
-        isPortrait -> 1f
+        fillStoryWidth || isPortrait -> 1f
         isShort && viewport.pageBodyWidth < 620.dp -> 0.78f
         isShort -> 0.56f
         viewport.pageBodyWidth < 680.dp -> 0.64f
         else -> 0.48f
     }
-    val titleColWidthDp = (viewport.pageBodyWidth.value * storyWidthFraction).coerceAtLeast(180f)
+    val titleColWidthDp = (
+        viewport.pageBodyWidth.value * if (fillStoryWidth) HOME_SHORT_WIDE_HERO_WEIGHT else storyWidthFraction
+    ).coerceAtLeast(180f)
     val headlineSlidePx = with(density) { 4.dp.roundToPx() }
     val displayTitle = song?.title?.trim().takeIf { !it.isNullOrBlank() } ?: "今天听点什么？"
     val headlineState = remember(song?.key, displayTitle, song?.artist) {
@@ -269,7 +273,7 @@ internal fun HomeHeroSection(
             modifier = Modifier
                 .fillMaxWidth(storyWidthFraction)
                 .then(
-                    if (!isPortrait && isShort) Modifier.widthIn(min = 328.dp) else Modifier,
+                    if (!fillStoryWidth && !isPortrait && isShort) Modifier.widthIn(min = 328.dp) else Modifier,
                 ),
             horizontalAlignment = Alignment.Start,
         ) {
@@ -687,9 +691,18 @@ internal fun HomeHeroSection(
                                 .onFocusChanged { if (it.isFocused) onHeroFocusChanged(moreFocus) }
                                 .focusProperties {
                                     left = queueFocus
-                                    right = FocusRequester.Cancel
+                                    if (rightTarget == null) right = FocusRequester.Cancel
                                     upTarget()?.let { up = it }
                                 }
+                                .then(
+                                    if (rightTarget != null) {
+                                        Modifier.onPreviewKeyEvent { event ->
+                                            event.type == KeyEventType.KeyDown &&
+                                                event.key == Key.DirectionRight &&
+                                                rightTarget()
+                                        }
+                                    } else Modifier,
+                                )
                                 .heroVerticalKeys(upTarget, downTarget),
                         )
                     }
@@ -728,9 +741,19 @@ internal fun HomeHeroSection(
                             .focusAnchor(heroAnchor)
                             .focusProperties {
                                 left = FocusRequester.Cancel
-                                right = if (showSecondaryDiscover) discoverBtnFocus else FocusRequester.Cancel
+                                if (showSecondaryDiscover) right = discoverBtnFocus
+                                else if (rightTarget == null) right = FocusRequester.Cancel
                                 upTarget()?.let { up = it }
                             }
+                            .then(
+                                if (!showSecondaryDiscover && rightTarget != null) {
+                                    Modifier.onPreviewKeyEvent { event ->
+                                        event.type == KeyEventType.KeyDown &&
+                                            event.key == Key.DirectionRight &&
+                                            rightTarget()
+                                    }
+                                } else Modifier,
+                            )
                             .heroVerticalKeys(upTarget, downTarget),
                     )
                     if (showSecondaryDiscover) {
@@ -744,9 +767,18 @@ internal fun HomeHeroSection(
                                 .onFocusChanged { if (it.isFocused) onHeroFocusChanged(discoverBtnFocus) }
                                 .focusProperties {
                                     left = heroAnchor.requester
-                                    right = FocusRequester.Cancel
+                                    if (rightTarget == null) right = FocusRequester.Cancel
                                     upTarget()?.let { up = it }
                                 }
+                                .then(
+                                    if (rightTarget != null) {
+                                        Modifier.onPreviewKeyEvent { event ->
+                                            event.type == KeyEventType.KeyDown &&
+                                                event.key == Key.DirectionRight &&
+                                                rightTarget()
+                                        }
+                                    } else Modifier,
+                                )
                                 .heroVerticalKeys(upTarget, downTarget),
                         )
                     }

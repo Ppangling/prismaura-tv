@@ -799,6 +799,7 @@ internal fun SearchTrackRow(
     highlight: String = "",
     compact: Boolean = false,
     showAlbumColumn: Boolean = !compact,
+    inlineLongPressHint: Boolean = true,
 ) {
     val c = LocalPrismColors.current
     val viewport = currentPrismViewport()
@@ -814,16 +815,18 @@ internal fun SearchTrackRow(
     val anchoredFocused = focused && !windowFocused && !inTouchMode
     val rowShape = RoundedCornerShape(10.dp)
     val effectiveRowWidth = measuredRowWidth ?: viewport.pageBodyWidth
-    val hasHintSpace = !compact &&
+    val reserveInlineHintSlot = inlineLongPressHint &&
+        !inTouchMode &&
+        onMore != null &&
+        !compact &&
         viewport.pageBodyWidth >= 520.dp &&
         effectiveRowWidth >= 520.dp
     val longPressHintAlpha = rememberDelayedFocusHint(
         activeFocused = activeFocused,
-        enabled = !inTouchMode && onMore != null && hasHintSpace,
+        enabled = reserveInlineHintSlot,
         delayMs = 450L,
     )
-    val showLongPressHint = longPressHintAlpha > 0.001f
-    val albumFitsWithHint = effectiveRowWidth >= 680.dp
+    val albumFitsWithHint = !reserveInlineHintSlot || effectiveRowWidth >= 680.dp
 
     val subtitle = remember(song.artist, song.sourceLabel) {
         listOf(song.artist.trim(), song.sourceLabel.trim())
@@ -920,8 +923,8 @@ internal fun SearchTrackRow(
                 )
             }
         }
-        // Secondary album column: yields only on medium widths while the delayed hint is shown.
-        if (showAlbumColumn && albumText.isNotEmpty() && (!showLongPressHint || albumFitsWithHint)) {
+        // Secondary album column: keeps stable geometry (no focus-time shift).
+        if (showAlbumColumn && albumText.isNotEmpty() && albumFitsWithHint) {
             Text(
                 text = albumText,
                 color = c.muted,
@@ -929,7 +932,7 @@ internal fun SearchTrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.End,
-                modifier = Modifier.widthIn(max = if (albumFitsWithHint) 168.dp else 140.dp),
+                modifier = Modifier.widthIn(max = if (effectiveRowWidth >= 680.dp) 168.dp else 140.dp),
             )
         }
         Row(
@@ -986,16 +989,21 @@ internal fun SearchTrackRow(
                     softWrap = false,
                 )
             }
-            if (showLongPressHint) {
-                Text(
-                    text = "长按更多",
-                    color = c.muted.copy(alpha = 0.88f),
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Normal,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.graphicsLayer { alpha = longPressHintAlpha },
-                )
+            if (reserveInlineHintSlot) {
+                // Fixed-width fallback slot keeps duration aligned across focused & unfocused rows.
+                Box(Modifier.width(52.dp), contentAlignment = Alignment.CenterEnd) {
+                    if (longPressHintAlpha > 0.001f) {
+                        Text(
+                            text = "长按更多",
+                            color = c.muted.copy(alpha = 0.88f),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Normal,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.graphicsLayer { alpha = longPressHintAlpha },
+                        )
+                    }
+                }
             }
             if ((inTouchMode || hovered) && onMore != null) {
                 Box(

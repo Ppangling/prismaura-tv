@@ -28,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -144,6 +145,7 @@ internal fun HomeShelfSwitcherRow(
     onDownFromTab: () -> Boolean,
     onFocusCaptured: (FocusRequester) -> Unit,
     modifier: Modifier = Modifier,
+    onLeftFromFirstTab: (() -> Boolean)? = null,
     trailingSlot: (@Composable (lastTabRequester: FocusRequester?) -> Unit)? = null,
 ) {
     val c = LocalPrismColors.current
@@ -206,8 +208,11 @@ internal fun HomeShelfSwitcherRow(
                             .keepFocusVisible()
                             .onFocusChanged { if (it.isFocused) onFocusCaptured(requester) }
                             .focusProperties {
-                                left = if (idx > 0) tabRequesters[shelves[idx - 1].id] ?: FocusRequester.Cancel
-                                else FocusRequester.Cancel
+                                if (idx > 0) {
+                                    left = tabRequesters[shelves[idx - 1].id] ?: FocusRequester.Cancel
+                                } else if (onLeftFromFirstTab == null) {
+                                    left = FocusRequester.Cancel
+                                }
                                 right = when {
                                     idx + 1 < shelves.size -> tabRequesters[shelves[idx + 1].id] ?: FocusRequester.Cancel
                                     trailingSlot != null -> actionFocus
@@ -219,6 +224,7 @@ internal fun HomeShelfSwitcherRow(
                                 when (event.key) {
                                     Key.DirectionUp -> onUp()
                                     Key.DirectionDown -> onDownFromTab()
+                                    Key.DirectionLeft -> if (idx == 0 && onLeftFromFirstTab != null) onLeftFromFirstTab() else false
                                     else -> false
                                 }
                             },
@@ -319,14 +325,20 @@ internal fun HomeShelfHorizontalStrip(
     onOpenPlaylist: (String) -> Unit,
     modifier: Modifier = Modifier,
     onMoveDown: (() -> Boolean)? = null,
+    onLeftFromFirstCard: (() -> Boolean)? = null,
+    availableWidth: Dp? = null,
+    visibleColumnsOverride: Int? = null,
+    maxTileWidth: Dp? = null,
 ) {
     val viewport = LocalPrismViewport.current
     val compact = viewport.isCompactWidth || viewport.isShortHeight
-    val visibleCols = homeShelfVisibleColumns(viewport)
+    val visibleCols = visibleColumnsOverride ?: homeShelfVisibleColumns(viewport)
     val gap = homeShelfGap(viewport)
     /* LazyRow clips its main axis: keep room for the focus halo on the first/last visible card. */
     val edgeInset = HomeShelfFocusEdgeInset
-    val tileWidth = ((viewport.pageBodyWidth - edgeInset * 2 - gap * (visibleCols - 1)) / visibleCols)
+    val stripWidth = availableWidth ?: viewport.pageBodyWidth
+    val tileWidth = ((stripWidth - edgeInset * 2 - gap * (visibleCols - 1)) / visibleCols)
+        .let { natural -> if (maxTileWidth != null) natural.coerceAtMost(maxTileWidth) else natural }
         .coerceAtLeast(86.dp)
     val playlistShelf = shelf.id == HOME_PLAYLISTS
 
@@ -352,7 +364,7 @@ internal fun HomeShelfHorizontalStrip(
                     when (event.key) {
                         Key.DirectionUp -> onMoveUp()
                         Key.DirectionDown -> onMoveDown?.invoke() ?: false
-                        Key.DirectionLeft -> if (itemIndex > 0) onMoveHorizontal(itemIndex - 1) else true
+                        Key.DirectionLeft -> if (itemIndex > 0) onMoveHorizontal(itemIndex - 1) else onLeftFromFirstCard?.invoke() ?: true
                         Key.DirectionRight -> if (itemIndex + 1 < shelf.cardKeys.size) {
                             onMoveHorizontal(itemIndex + 1)
                         } else {
@@ -419,44 +431,46 @@ internal fun HomeShelfGridRow(
                 continue
             }
             val key = shelf.cardKeys[itemIndex]
-            val cardFocus = cardRequesters[itemIndex]
-            val leftReq = if (col > 0) cardRequesters[itemIndex - 1] else FocusRequester.Cancel
-            val rightReq = if (col + 1 < columns && itemIndex + 1 < cardRequesters.size) {
-                cardRequesters[itemIndex + 1]
-            } else {
-                FocusRequester.Cancel
-            }
-
-            val cardMod = Modifier
-                .weight(1f)
-                .focusRequester(cardFocus)
-                .keepFocusVisible()
-                .focusProperties {
-                    left = leftReq
-                    right = rightReq
+            key(key) {
+                val cardFocus = cardRequesters[itemIndex]
+                val leftReq = if (col > 0) cardRequesters[itemIndex - 1] else FocusRequester.Cancel
+                val rightReq = if (col + 1 < columns && itemIndex + 1 < cardRequesters.size) {
+                    cardRequesters[itemIndex + 1]
+                } else {
+                    FocusRequester.Cancel
                 }
-                .onPreviewKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    when (event.key) {
-                        Key.DirectionUp -> onMoveUp(rowIndex, col)
-                        Key.DirectionDown -> onMoveDown(rowIndex, col)
-                        else -> false
+
+                val cardMod = Modifier
+                    .weight(1f)
+                    .focusRequester(cardFocus)
+                    .keepFocusVisible()
+                    .focusProperties {
+                        left = leftReq
+                        right = rightReq
                     }
-                }
-                .onFocusChanged { if (it.isFocused) onCardFocused(key, itemIndex, cardFocus) }
+                    .onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (event.key) {
+                            Key.DirectionUp -> onMoveUp(rowIndex, col)
+                            Key.DirectionDown -> onMoveDown(rowIndex, col)
+                            else -> false
+                        }
+                    }
+                    .onFocusChanged { if (it.isFocused) onCardFocused(key, itemIndex, cardFocus) }
 
-            HomeShelfItemCard(
-                shelf = shelf,
-                playlistShelf = playlistShelf,
-                itemIndex = itemIndex,
-                cardFocus = cardFocus,
-                currentSongKey = currentSongKey,
-                compact = compact,
-                onPlaySong = onPlaySong,
-                onOpenTrackMenu = onOpenTrackMenu,
-                onOpenPlaylist = onOpenPlaylist,
-                modifier = cardMod,
-            )
+                HomeShelfItemCard(
+                    shelf = shelf,
+                    playlistShelf = playlistShelf,
+                    itemIndex = itemIndex,
+                    cardFocus = cardFocus,
+                    currentSongKey = currentSongKey,
+                    compact = compact,
+                    onPlaySong = onPlaySong,
+                    onOpenTrackMenu = onOpenTrackMenu,
+                    onOpenPlaylist = onOpenPlaylist,
+                    modifier = cardMod,
+                )
+            }
         }
     }
 }
