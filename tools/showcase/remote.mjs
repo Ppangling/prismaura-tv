@@ -12,11 +12,11 @@ export async function remote(browser, dir) {
   page.setDefaultTimeout(5000)
   const [title, artist] = records[0]
   const artwork = 'https://art.invalid/cover'
-  const candidates = [title, '微风细雨', '微风细雨 (现场版)'].map((name, i) => ({
-    title: name, artist, album: ['微风细雨', '菲靡靡之音', '音乐现场'][i], duration: ['3:21','3:30','3:39'][i],
+  const candidates = [title, '逆光而行', '逆光而行 (现场版)'].map((name, i) => ({
+    title: name, artist, album: ['逆光而行', '暮色放映', '音乐现场'][i], duration: ['3:21','3:30','3:39'][i],
   }))
   const state = Object.assign(structuredClone(sample), {
-    title, artist, artwork, nextTitle: '落日列车', nextArtist: '海岸线', quality: 'super',
+    title, artist, artwork, nextTitle: records[1][0], nextArtist: records[1][1], quality: 'super',
     qualityLabel: '无损', status: '正在播放', position: 16000, duration: 201000,
     playerOpen: true, page: '首页', source: platforms[0], hasMv: true,
     queueSize: 9, queueIndex: 0, advancing: false,
@@ -29,7 +29,7 @@ export async function remote(browser, dir) {
     const url = route.request().url()
     if (url === 'http://localhost/') return route.fulfill({contentType:'text/html', body:html})
     if (url.startsWith('http://localhost/local/state')) return route.fulfill({json:state})
-    if (url === artwork) return route.fulfill({path:resolve('site/images/cover-faye-live.webp')})
+    if (url === artwork) return route.fulfill({path:resolve('site/images/covers/light.webp')})
     if (url === 'http://localhost/local/action') {
       const {type, value} = route.request().postDataJSON()
       if (type === 'lyricSearch') return route.fulfill({json:{ok:true, candidates}})
@@ -66,14 +66,14 @@ export async function remote(browser, dir) {
   await shoot('lookup')
   Object.assign(state, {
     partyMode:true, searchTerm:artist, searchGeneration:1, searchResultCount:5,
-    searchResults:[title,'红豆','如愿','旋木','匆匆那年'].map((name,i)=>({
+    searchResults:[title,'夏日公路','月光潮汐','漫游月球','穿过松林'].map((name,i)=>({
       key:'request'+i, artist, title:name, duration:['3:21','4:19','4:26','4:04','3:56'][i],
       qualityBadge:'无损', artwork:i===0?artwork:'',
     })),
   })
   await page.evaluate(() => localStorage.setItem('prism-party-guest','小林'))
   await page.goto('http://localhost/')
-  await page.getByText('旋木', {exact:true}).first().waitFor()
+  await page.getByText('漫游月球', {exact:true}).first().waitFor()
   await shoot('party')
   await page.close()
 }

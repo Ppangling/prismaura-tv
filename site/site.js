@@ -1,442 +1,460 @@
-(function () {
-  "use strict";
-
-  document.documentElement.classList.add("has-js");
-
-  var motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
-  var connection = navigator.connection || {};
-  var dataSaver = connection.saveData === true || /(^|-)2g$/.test(connection.effectiveType || "");
-  var canAutoplay = function () { return !motionPreference.matches && !dataSaver; };
-
-  /* 1. Live Clock for Ambient Gallery Hero Scene & Story Monitor */
-  function updateGalleryClock() {
-    var clockEls = document.querySelectorAll("[data-live-clock]");
-    var dateEls = document.querySelectorAll("[data-live-date]");
-    if (!clockEls.length && !dateEls.length) return;
-    var now = new Date();
-    var hh = String(now.getHours()).padStart(2, "0");
-    var mm = String(now.getMinutes()).padStart(2, "0");
-    var timeStr = hh + ":" + mm;
-    var weekdays = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
-    var dateStr = (now.getMonth() + 1) + "月" + now.getDate() + "日 · " + weekdays[now.getDay()];
-    clockEls.forEach(function (el) { el.textContent = timeStr; });
-    dateEls.forEach(function (el) { el.textContent = dateStr; });
+;(() => {
+  'use strict'
+  const $ = (s) => document.querySelector(s),
+    all = (s) => [...document.querySelectorAll(s)]
+  const paths = {
+    sun: 'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0',
+    git: 'M9 22v-3c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.5-1-2 4-.5 7-2 7-7 0-1.5-.5-3-1.6-4 .3-1 .3-2.4-.1-3-1.5 0-3 1-4 1.6a13 13 0 0 0-6.6 0C7.5 2.8 6 2 4.7 2c-.4.8-.5 2-.1 3A5 5 0 0 0 3 9c0 5 3 6.5 7 7-.7.5-1 1-1 2v1',
+    external: 'M5 19 19 5M6 5h13v13',
+    download: 'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
+    play: 'M7 4 20 12 7 20Z',
+    pause: 'M7 5v14M17 5v14',
+    menu: 'M3 6h18M3 12h18M3 18h18',
+    prev: 'M18 5 8 12l10 7ZM5 5v14',
+    next: 'M6 5l10 7-10 7ZM19 5v14',
+    left: 'M15 5l-7 7 7 7',
+    right: 'M9 5l7 7-7 7',
+    close: 'M5 5l14 14M19 5 5 19',
+    zoom: 'M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6',
+    cast: 'M3 8V4h18v16h-6M3 12a8 8 0 0 1 8 8M3 16a4 4 0 0 1 4 4M3 20h.1',
+    phone: 'M8 2h8q2 0 2 2v16q0 2-2 2H8q-2 0-2-2V4q0-2 2-2M11 18h2',
+    wave: 'M2 10v4m4-8v12m4-15v18m4-13v8m4-11v14m4-9v4',
+    disc: 'M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0M14 12a2 2 0 1 0-4 0 2 2 0 1 0 4 0M6 12a6 6 0 0 1 6-6m0 12a6 6 0 0 0 6-6',
+    layers: 'M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5',
   }
-  updateGalleryClock();
-  setInterval(updateGalleryClock, 15000);
+  function icon(name) {
+    return (
+      '<svg aria-hidden="true" viewBox="0 0 24 24" fill="' +
+      (['play', 'prev', 'next'].includes(name) ? 'currentColor' : 'none') +
+      '" stroke="currentColor" stroke-width="' +
+      (name === 'pause' ? 3 : 1.65) +
+      '" stroke-linejoin="round" stroke-linecap="round"><path d="' +
+      paths[name] +
+      '"/></svg>'
+    )
+  }
+  all('[data-icon]').forEach((el) => (el.innerHTML = icon(el.dataset.icon)))
+  $('.signal').innerHTML = [6, 15, 22, 11, 17, 6].map((n) => '<b style="height:' + n + 'px"></b>').join('')
+  $('.waves g').innerHTML = Array.from(
+    { length: 54 },
+    (_, i) =>
+      '<path d="M-80 ' +
+      (540 + i * 2.8) +
+      ' C410 ' +
+      (880 - i * 6) +
+      ' 634 ' +
+      (470 - i * 3) +
+      ' 928 ' +
+      (537 - i * 2) +
+      ' S1480 ' +
+      (687 + i * 2.8) +
+      ' 1710 ' +
+      (172 + i * 3) +
+      '" stroke-width="' +
+      (i === 30 ? 1.6 : 0.72) +
+      '" opacity="' +
+      (0.03 + 0.23 * Math.exp(-(((i - 30) / 9) ** 2))) +
+      '"/>',
+  ).join('')
+  $('.benefits').innerHTML = [
+    ['phone', '扫码点歌', '无需安装手机应用', 'remote'],
+    ['wave', '逐字歌词', '对唱分列 · 双语显示', 'remote'],
+    ['disc', '氛围画框', '黑胶唱机与静夜画报', 'stage'],
+    ['layers', '多音源接入', '兼容 MusicFree 插件', 'start'],
+  ]
+    .map(
+      ([ic, t, d, id]) =>
+        '<a href="#' + id + '">' + icon(ic) + '<div><b>' + t + '</b><small>' + d + '</small></div></a>',
+    )
+    .join('')
+  const menu = $('#menu')
+  menu.onclick = () => menu.setAttribute('aria-expanded', $('nav').classList.toggle('open'))
+  $('nav').onclick = () => {
+    if ($('nav').classList.contains('open')) menu.click()
+  }
 
-  /* 2. Hero Cinema Scene Switcher (syncs wall ambient light + video pause/resume) */
-  var dockButtons = Array.prototype.slice.call(document.querySelectorAll("[data-switch-scene]"));
-  var heroScenes = Array.prototype.slice.call(document.querySelectorAll("[data-hero-scene]"));
-  var heroVideo = document.getElementById("hero-video");
-
-  function setHeroScene(name) {
-    document.documentElement.setAttribute("data-scene", name);
-    dockButtons.forEach(function (btn) {
-      var on = btn.getAttribute("data-switch-scene") === name;
-      btn.classList.toggle("is-active", on);
-      btn.setAttribute("aria-selected", String(on));
-    });
-    heroScenes.forEach(function (panel) {
-      var on = panel.getAttribute("data-hero-scene") === name;
-      panel.hidden = !on;
-      panel.classList.toggle("is-active", on);
-    });
-    if (heroVideo) {
-      if (name === "lyrics" && canAutoplay()) {
-        var p = heroVideo.play();
-        if (p && typeof p.catch === "function") p.catch(function () {});
-      } else if (name !== "lyrics") {
-        heroVideo.pause();
+  const pad = (n) => String(n).padStart(2, '0'),
+    wrap = (n, len) => (n + len) % len,
+    src = (id) =>
+      'images/' + (id.includes('/') || id === 'preview-immersive' ? id : 'experience-' + id) + '.webp'
+  function choices(selector, names, change) {
+    const box = $(selector)
+    box.setAttribute('role', 'group')
+    box.innerHTML = names.map((label) => '<button>' + label + '</button>').join('')
+    const buttons = [...box.children]
+    let index = 0
+    function set(i, focus = false) {
+      index = wrap(i, names.length)
+      buttons.forEach((button, j) => button.setAttribute('aria-pressed', j === index))
+      const b = buttons[index]
+      if (focus) b.focus({ preventScroll: true })
+      if (box.scrollWidth > box.clientWidth)
+        box.scrollLeft = b.offsetLeft - box.firstChild.offsetLeft - box.clientWidth / 2 + b.offsetWidth / 2
+      change(index)
+    }
+    buttons.forEach((b, i) => (b.onclick = () => set(i)))
+    box.onkeydown = (e) => {
+      if (['ArrowRight', 'ArrowLeft'].includes(e.key)) {
+        e.preventDefault()
+        e.stopPropagation()
+        set(index + (e.key === 'ArrowLeft' ? -1 : 1), true)
       }
     }
+    set(0)
+    return (delta) => set(index + delta)
   }
-  dockButtons.forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      setHeroScene(btn.getAttribute("data-switch-scene"));
-    });
-  });
-
-  /* 3. Scroll-Driven Sticky Story Monitor + Interactive Party Jukebox Demo */
-  var chapters = Array.prototype.slice.call(document.querySelectorAll(".chapter[data-chapter]"));
-  var storyImg = document.getElementById("story-monitor-img");
-  var storyGalleryLive = document.getElementById("story-gallery-live");
-  var storyLabel = document.getElementById("story-monitor-label");
-  var storyCaption = document.getElementById("story-monitor-caption");
-  var storyStep = document.getElementById("story-monitor-step");
-
-  function activateChapter(el) {
-    if (!el) return;
-    chapters.forEach(function (c) { c.classList.toggle("is-active", c === el); });
-    var isGallery = el.getAttribute("data-chapter") === "gallery";
-    if (storyGalleryLive) storyGalleryLive.hidden = !isGallery;
-    if (storyImg) {
-      storyImg.hidden = isGallery;
-      var nextSrc = el.getAttribute("data-img");
-      if (!isGallery && nextSrc && storyImg.getAttribute("src") !== nextSrc) {
-        storyImg.classList.add("is-fading");
-        setTimeout(function () {
-          storyImg.setAttribute("src", nextSrc);
-          storyImg.classList.remove("is-fading");
-        }, 140);
-      }
-    }
-    if (storyLabel) storyLabel.textContent = el.getAttribute("data-label") || "";
-    if (storyCaption) storyCaption.textContent = el.getAttribute("data-caption") || "";
-    if (storyStep) storyStep.textContent = el.getAttribute("data-step") || "";
+  function swipe(el, fn) {
+    let start
+    el.addEventListener('touchstart', (e) => (start = e.touches.length === 1 ? e.touches[0] : null), {
+      passive: true,
+    })
+    el.addEventListener(
+      'touchend',
+      (e) => {
+        if (!start) return
+        let x = e.changedTouches[0].clientX - start.clientX,
+          y = e.changedTouches[0].clientY - start.clientY
+        if (Math.abs(x) > Math.max(42, Math.abs(y) * 1.6)) fn(x < 0 ? 1 : -1)
+      },
+      { passive: true },
+    )
   }
-
-  chapters.forEach(function (ch) {
-    ch.addEventListener("click", function () { activateChapter(ch); });
-  });
-  if ("IntersectionObserver" in window && chapters.length) {
-    var chapterObserver = new IntersectionObserver(function (entries) {
-      entries.forEach(function (entry) {
-        if (entry.isIntersecting) activateChapter(entry.target);
-      });
-    }, { rootMargin: "-35% 0px -45% 0px", threshold: 0.01 });
-    chapters.forEach(function (ch) { chapterObserver.observe(ch); });
+  function arrows(box, fn) {
+    $(box + ' [data-icon=left]').onclick = () => fn(-1)
+    $(box + ' [data-icon=right]').onclick = () => fn(1)
   }
-
-  var storyToast = document.getElementById("story-live-toast");
-  var storyToastWho = document.getElementById("story-toast-who");
-  var storyToastTrack = document.getElementById("story-toast-track");
-  var tryPhoneStatus = document.getElementById("try-phone-status");
-  var toastTimer = 0;
-
-  document.querySelectorAll("[data-demo-song]").forEach(function (btn) {
-    btn.addEventListener("click", function (event) {
-      event.stopPropagation();
-      var partyChapter = document.querySelector('.chapter[data-chapter="party"]');
-      if (partyChapter) activateChapter(partyChapter);
-      var song = btn.getAttribute("data-demo-song");
-      var who = btn.getAttribute("data-demo-who");
-      if (storyToastWho) storyToastWho.textContent = who;
-      if (storyToastTrack) storyToastTrack.textContent = song;
-      if (storyToast) storyToast.classList.add("is-shown");
-      if (tryPhoneStatus) tryPhoneStatus.textContent = "已发送至电视：" + song;
-      var oldText = btn.textContent;
-      btn.textContent = "已发送 ✓";
-      setTimeout(function () { btn.textContent = oldText; }, 1200);
-      clearTimeout(toastTimer);
-      toastTimer = setTimeout(function () {
-        if (storyToast) storyToast.classList.remove("is-shown");
-      }, 3200);
-    });
-  });
-
-  /* 4. Live Page-Wide Theme Switcher */
-  var themeButtons = Array.prototype.slice.call(document.querySelectorAll("[data-pick-theme]"));
-  themeButtons.forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      var theme = btn.getAttribute("data-pick-theme");
-      document.documentElement.setAttribute("data-room-theme", theme);
-      themeButtons.forEach(function (b) {
-        var on = b === btn;
-        b.classList.toggle("is-active", on);
-        b.setAttribute("aria-pressed", String(on));
-      });
-    });
-  });
-
-  /* 5. Real App Screens Gallery (Keyboard & Click) */
-  var screens = {
-    home: {
-      src: "./images/experience-home.webp",
-      alt: "PrismAura 首页：继续播放、最近播放与音乐内容卡片",
-      tag: "TV · HOME",
-      title: "回到首页，接着听。",
-      description: "继续播放、最近播放与极光电台从这里开始，正在播放的曲目始终留在视线焦点。",
-      note: "首页内容随你的本机播放记录变化。",
-      portrait: false
-    },
-    discover: {
-      src: "./images/experience-discover.webp",
-      alt: "PrismAura 发现页：分类入口、歌单与音乐榜单",
-      tag: "TV · DISCOVER",
-      title: "从分类和榜单找下一首。",
-      description: "浏览歌单、常听歌手和音乐榜单，用方向键继续探索。",
-      note: "推荐结果由已安装的音源提供，内容会因插件而异。",
-      portrait: false
-    },
-    library: {
-      src: "./images/experience-library.webp",
-      alt: "PrismAura 我的页面：歌曲收藏与最近播放分类",
-      tag: "TV · LIBRARY",
-      title: "收藏和最近播放，分区收好。",
-      description: "歌曲、专辑、歌手、歌单、最近播放与已登录音源的云端内容各自归类，长按即可打开对应操作。",
-      note: "本机收藏、历史和歌单保存在设备上。",
-      portrait: false
-    },
-    cloud: {
-      src: "./images/experience-cloud.webp",
-      alt: "PrismAura 云端界面，多个音源，分别登录。",
-      tag: "TV · CLOUD LIBRARY",
-      title: "多个音源，分别登录。",
-      description: "在「我的 → 云端」切换音源，查看这个账号的歌单、每日推荐和私人雷达。手机遥控也有相同的音源切换入口。",
-      note: "可用内容取决于各音源的账号能力和登录状态。",
-      portrait: false
-    },
-    radio: {
-      src: "./images/experience-radio.webp",
-      alt: "PrismAura 电台界面，让极光电台接着选歌。",
-      tag: "TV · AURA RADIO",
-      title: "让极光电台接着选歌。",
-      description: "在首页打开极光电台，从收藏和常听曲目出发，穿插不同音源的每日推荐和私人雷达。",
-      note: "推荐内容不足时，还会从推荐歌单和榜单补充歌曲。",
-      portrait: false
-    },
-    search: {
-      src: "./images/experience-search.webp",
-      alt: "PrismAura 搜索界面，一次搜索，看看不同版本。",
-      tag: "TV · SEARCH",
-      title: "一次搜索，看看不同版本。",
-      description: "输入歌名或歌手，查看多个音源的结果。可单独选择一个音源，也能勾选几个一起搜。",
-      note: "搜索结果和可播放范围由音源提供。",
-      portrait: false
-    },
-    alternates: {
-      src: "./images/experience-alternates.webp",
-      alt: "PrismAura 换源界面，保留原曲，换个音源听。",
-      tag: "TV · SOURCES",
-      title: "保留原曲，换个音源听。",
-      description: "打开「其他音源」，在相同版本和相似版本里选择。切换后，收藏和队列里仍是原来的那首歌。",
-      note: "相同版本保留进度，相似版本从头试听。",
-      portrait: false
-    },
-    lyrics: {
-      src: "./images/experience-lyrics.webp",
-      alt: "PrismAura 找歌词界面，哪一版歌词，跟得上现场？",
-      tag: "TV · LYRIC SEARCH",
-      title: "哪一版歌词，跟得上现场？",
-      description: "在播放菜单里打开「搜索歌词」，按歌名查找并选择与当前录音匹配的版本。也可以用手机操作。",
-      note: "需音源支持歌词搜索。手动选择仅对本次播放生效。",
-      portrait: false
-    },
-    quiet: {
-      src: "./images/experience-quiet.webp",
-      alt: "PrismAura 纯音乐界面，纯音乐，静听此刻。",
-      tag: "TV · INSTRUMENTAL",
-      title: "纯音乐，静听此刻。",
-      description: "没有歌词时封面自动居中，柔和的环境光晕随画面缓缓呼吸；切入沉浸模式也同样克制耐看。",
-      note: "纯音乐与无歌词曲目会按当前播放状态显示相应提示。",
-      portrait: false
-    },
-    settings: {
-      src: "./images/experience-settings.webp",
-      alt: "PrismAura 设置页：主题选择与播放界面偏好",
-      tag: "TV · SETTINGS",
-      title: "常用偏好，遥控器可达。",
-      description: "切换主题、护屏与画框、启动自动续播、音质与音源偏好，全部围绕遥控器操作安排。",
-      note: "截图展示外观设置。",
-      portrait: false
-    },
-    qr: {
-      src: "./images/experience-qr.webp",
-      alt: "PrismAura 手机遥控二维码弹窗预览，演示二维码指向官网主页",
-      tag: "LOCAL · QR",
-      title: "扫码，让手机接上电视。",
-      description: "在顶栏打开扫码弹窗即可连接手机遥控或一键开关聚会点歌模式，搜索、输入和管理音源更省心。",
-      note: "为保护本机连接信息，演示图中的二维码指向官网主页（不含内网地址）。",
-      portrait: false
-    },
-    phone: {
-      src: "./images/experience-phone.webp",
-      alt: "PrismAura 手机协同双模式实景：左侧全功能手机遥控，右侧多人聚会扫码点歌台",
-      tag: "MOBILE · REMOTE",
-      title: "输入交给手机，播放留在大屏。",
-      description: "微信或浏览器扫码即用：日常切换全功能手机遥控与音源配置；朋友做客开启聚会点歌台，多人同时搜歌排队、查看播放歌单，锁死切歌与设置权限。",
-      note: "左右并排展示全功能遥控与聚会点歌台真实界面。",
-      portrait: false
-    }
-  };
-
-  var tabs = Array.prototype.slice.call(document.querySelectorAll(".screen-tab"));
-  var panel = document.getElementById("screen-panel");
-  var image = document.getElementById("screen-image");
-  var frame = document.querySelector(".screen-panel__frame");
-  var tag = document.getElementById("screen-tag");
-  var index = document.getElementById("screen-index");
-  var heading = document.getElementById("screen-heading");
-  var description = document.getElementById("screen-description");
-  var note = document.getElementById("screen-note");
-  var screenSelection = 0;
-
-  function selectScreen(tab, moveFocus) {
-    var data = screens[tab && tab.dataset.screen];
-    if (!data || !image || !frame) return;
-    var selection = ++screenSelection;
-
-    tabs.forEach(function (item) {
-      var selected = item === tab;
-      item.classList.toggle("is-active", selected);
-      item.setAttribute("aria-selected", String(selected));
-      item.tabIndex = selected ? 0 : -1;
-    });
-    if (moveFocus) tab.focus();
-
-    image.classList.add("is-changing");
-    var next = new Image();
-    function apply() {
-      if (selection !== screenSelection) return;
-      frame.href = data.src;
-      image.src = data.src;
-      image.alt = data.alt;
-      frame.classList.toggle("is-portrait", Boolean(data.portrait));
-      image.classList.remove("is-changing");
-    }
-    next.onload = apply;
-    next.onerror = apply;
-    next.src = data.src;
-
-    if (tag) tag.textContent = data.tag;
-    if (index) index.textContent = String(tabs.indexOf(tab) + 1).padStart(2, "0") + " / " + tabs.length;
-    if (heading) heading.textContent = data.title;
-    if (description) description.textContent = data.description;
-    if (note) note.textContent = data.note;
-    if (panel) panel.setAttribute("aria-labelledby", tab.id);
+  // Shared lightbox for screenshots, posters and the playback recording.
+  const zoom = $('#zoom')
+  let album = [],
+    position = 0,
+    reel
+  function view(delta) {
+    if (reel) return
+    position = wrap(position + delta, album.length)
+    const [file, title] = album[position]
+    $('.media').innerHTML = '<img src="' + src(file) + '" alt="' + title + '">'
+    $('#zoom .caption span').textContent = title
+    $('#zoom .row span').textContent = pad(position + 1) + ' / ' + pad(album.length)
   }
-
-  tabs.forEach(function (tab) {
-    tab.addEventListener("click", function () { selectScreen(tab, false); });
-    tab.addEventListener("keydown", function (event) {
-      var current = tabs.indexOf(tab);
-      var target = null;
-      if (event.key === "ArrowRight" || event.key === "ArrowDown") target = tabs[(current + 1) % tabs.length];
-      if (event.key === "ArrowLeft" || event.key === "ArrowUp") target = tabs[(current - 1 + tabs.length) % tabs.length];
-      if (event.key === "Home") target = tabs[0];
-      if (event.key === "End") target = tabs[tabs.length - 1];
-      if (target) {
-        event.preventDefault();
-        selectScreen(target, true);
-      }
-    });
-  });
-
-  /* Links remain usable without JavaScript or native dialog support. */
-  var viewer = document.querySelector(".viewer");
-  if (viewer && viewer.showModal) {
-    var fullImage = viewer.querySelector("img");
-    var saveImage = viewer.querySelector("a");
-    var viewerTitle = viewer.querySelector("strong");
-    var counter = viewer.querySelector(".viewer-nav span");
-    var collection;
-    var position;
-
-    function viewImage(index) {
-      position = (index + collection.length) % collection.length;
-      var item = collection[position];
-      viewerTitle.textContent = item.title;
-      fullImage.src = saveImage.href = item.src;
-      fullImage.alt = item.alt;
-      counter.textContent = (position + 1) + " / " + collection.length;
-    }
-
-    function bindViewer(link, items, currentIndex) {
-      link.addEventListener("click", function (event) {
-        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        collection = items;
-        viewImage(currentIndex());
-        viewer.showModal();
-      });
-    }
-    [".device-stage", ".poster-grid a"].forEach(function (selector) {
-      var links = Array.from(document.querySelectorAll(selector));
-      var items = links.map(function (link) {
-        var alt = link.querySelector("img").alt;
-        var figure = link.closest("figure");
-        return { src: link.href, alt: alt, title: figure ? figure.querySelector(".eyebrow").textContent : alt };
-      });
-      links.forEach(function (link, i) { bindViewer(link, items, function () { return i; }); });
-    });
-    var screenImages = tabs.map(function (tab) { return screens[tab.dataset.screen]; });
-    bindViewer(frame, screenImages, function () {
-      return tabs.findIndex(function (tab) { return tab.classList.contains("is-active"); });
-    });
-    viewer.querySelector(".viewer-bar button").onclick = function () { viewer.close(); };
-    viewer.querySelector(".viewer-nav button:first-child").onclick = function () { viewImage(position - 1); };
-    viewer.querySelector(".viewer-nav button:last-child").onclick = function () { viewImage(position + 1); };
-    viewer.addEventListener("click", function (event) {
-      if (event.target !== viewer) return;
-      var rect = viewer.getBoundingClientRect();
-      var outside = event.clientX < rect.left || event.clientX > rect.right ||
-        event.clientY < rect.top || event.clientY > rect.bottom;
-      if (outside) viewer.close();
-    });
-    viewer.addEventListener("keydown", function (event) {
-      if (event.key === "ArrowLeft") { event.preventDefault(); viewImage(position - 1); }
-      if (event.key === "ArrowRight") { event.preventDefault(); viewImage(position + 1); }
-    });
+  function openGallery(items, i) {
+    album = items
+    position = i
+    view(0)
+    zoom.showModal()
   }
+  arrows('#zoom', view)
+  swipe($('.media'), view)
+  $('#zoom [data-icon=close]').onclick = () => zoom.close()
+  zoom.onclick = (e) => {
+    if (e.target === zoom) zoom.close()
+  }
+  const scenes = [
+    ['home', '首页'],
+    ['player', '播放器'],
+    ['preview-immersive', '沉浸歌词'],
+    ['vinyl', '黑胶唱机'],
+  ]
+  let scene = 0
+  const cycle = choices(
+    '.scenes',
+    scenes.map((s) => s[1]),
+    (i) => {
+      scene = i
+      $('.hero').dataset.art = i === 0 ? scenes[0][0] : 'home'
+      $('.covers').style.opacity = i === 0 ? '1' : '.65'
+      const img = $('.tv img')
+      img.src = src(scenes[i][0])
+      img.alt = scenes[i][1]
+    },
+  )
+  $('.tv').onclick = () => openGallery(scenes, scene)
+  swipe($('.tv'), cycle)
+  const themeNames = ['极夜暖金', '晨光白瓷', '静谧黑白']
+  const theme = choices(
+    '.themes',
+    themeNames.map((s, i) => '<i style="background:' + ['#f7bf70', '#fff6e8', '#111'][i] + '"></i>' + s),
+    (i) => {
+      document.documentElement.dataset.theme = i
+      $('#theme').title = themeNames[i] + ' · 切换到' + themeNames[(i + 1) % 3]
+      $('#theme').setAttribute('aria-label', $('#theme').title)
+    },
+  )
+  $('#theme').onclick = () => theme(1)
 
-  /* 6. Hero Video Autoplay & Toggle */
-  function bindPreview(video, button) {
-    if (!video || !button) return;
-    var visible = false;
-    var manuallyPaused = false;
-    var manuallyStarted = false;
-    var label = video.dataset.label || "演示视频";
-
-    function paint(playing) {
-      button.dataset.state = playing ? "playing" : "paused";
-      button.setAttribute("aria-pressed", String(playing));
-      button.setAttribute("aria-label", (playing ? "暂停" : "播放") + label);
+  // Silent browser simulation. Only the phone controls and lyric stage share this clock.
+  const tracks = [
+    [
+      'images/covers/light',
+      '逆光而行',
+      '林晚',
+      ['风吹散了最后的云', '我迎着光向你走去', '穿过黄昏的缝隙', '再听见你的呼吸', '暮色落在我掌心'],
+      [
+        'The last cloud drifts away',
+        'I walk to you into the light',
+        'Through a crack in the dusk',
+        'I hear you breathe again',
+        'Dusk rests in my palm',
+      ],
+    ],
+    [
+      'images/covers/ocean',
+      '月光潮汐',
+      '屿蓝',
+      ['月光停在窗边', '一封没有寄出的信', '潮汐替我念给你听', '在深蓝色的夜里', '等一声回音'],
+      [
+        'Moonlight by the window',
+        'A letter I never sent',
+        'The tide reads it to you',
+        'In the deep blue night',
+        'Waiting for an echo',
+      ],
+    ],
+    [
+      'images/covers/road',
+      '夏日公路',
+      '南岸来信',
+      ['山路拐过清晨', '一片叶子落下来', '听见远方的回声', '穿过雾里的松林', '轻轻落在肩上'],
+      [
+        'A turn into morning',
+        'A leaf falls',
+        'An echo in the distance',
+        'Through pines in the mist',
+        'Softly on my shoulder',
+      ],
+    ],
+  ]
+  const art = ['home', 'ocean', 'road']
+  choices(
+    '.covers',
+    tracks.map(
+      ([img, name]) =>
+        '<img src="' + img + '.webp" title="首页 · ' + name + '" alt="切换到' + name + '的首页">',
+    ),
+    (i) => {
+      scenes[0] = [art[i], '首页 · ' + tracks[i][1]]
+      cycle(-scene)
+    },
+  )
+  let track = 0,
+    t = 18,
+    mode = 0,
+    playing = false,
+    last,
+    raf,
+    prev = ''
+  const range = $('input'),
+    mock = $('.mock'),
+    toggle = $('.toggle')
+  function draw() {
+    const index = Math.floor(t / 4),
+      key = [track, index, mode].join()
+    if (key !== prev) {
+      prev = key
+      const [, , , lines, translation] = tracks[track]
+      $('.words').classList.toggle('duet', mode === 1)
+      $('.words').innerHTML = lines
+        .map((_, j) => {
+          const k = (j + index) % 5
+          const role = ['first', 'second', 'first', 'second', 'both'][k]
+          return (
+            '<div class="' +
+            role +
+            '">' +
+            (j === 2 ? '<span>' + lines[k] + '</span>' : lines[k]) +
+            (mode === 2 ? '<small>' + translation[k] + '</small>' : '') +
+            '</div>'
+          )
+        })
+        .join('')
     }
-    function play() {
-      if (!visible || document.hidden || video.closest(".hero-scene").hidden) return;
-      var result = video.play();
-      if (result && typeof result.then === "function") result.then(function () { paint(true); }).catch(function () { paint(false); });
-      else paint(true);
+    $('.words').style.setProperty('--fill', (t % 4) * 25 + '%')
+    $('.time span').textContent = pad(Math.floor(t / 60)) + ':' + pad(Math.floor(t % 60))
+    range.value = Math.floor(t)
+  }
+  function frame(now) {
+    t += (now - last) / 1000
+    last = now
+    if (t >= 201) selectTrack(1)
+    draw()
+    if (playing) raf = requestAnimationFrame(frame)
+  }
+  function play(on) {
+    playing = on
+    toggle.innerHTML = icon(on ? 'pause' : 'play')
+    toggle.setAttribute('aria-label', on ? '暂停模拟播放' : '开始模拟播放')
+    $('.status').textContent = on ? '▮▮　正在播放' : '▶　已暂停'
+    cancelAnimationFrame(raf)
+    if (on) {
+      last = performance.now()
+      raf = requestAnimationFrame(frame)
     }
-    function autoplayIfAllowed() {
-      if ((canAutoplay() || manuallyStarted) && !manuallyPaused) play();
-    }
-
-    paint(false);
-    if ("IntersectionObserver" in window) {
-      var observer = new IntersectionObserver(function (entries) {
-        entries.forEach(function (entry) {
-          visible = entry.isIntersecting;
-          if (visible) autoplayIfAllowed();
-          else video.pause();
-        });
-      }, { threshold: 0.18 });
-      observer.observe(video);
-    } else {
-      visible = true;
-      autoplayIfAllowed();
-    }
-
-    button.addEventListener("click", function () {
-      if (video.paused) {
-        manuallyPaused = false;
-        manuallyStarted = true;
-        play();
+    draw()
+  }
+  const selectTrack = choices(
+    '.tracks',
+    tracks.map(([img, name]) => '<img alt="" src="' + img + '.webp">' + name),
+    (i) => {
+      track = i
+      t = 18
+      const [img, name, artist] = tracks[i]
+      all('.cover').forEach((x) => (x.src = img + '.webp'))
+      mock.style.setProperty('--photo', 'url(' + img + '.webp)')
+      all('.song').forEach((el) => (el.textContent = name))
+      all('.artist').forEach((el) => (el.textContent = artist))
+      draw()
+    },
+  )
+  choices('.modes', ['逐字歌词', '对唱分列', '双语歌词'], (i) => {
+    mode = i
+    draw()
+  })
+  play(false)
+  toggle.onclick = () => play(!playing)
+  $('.controls [data-icon=next]').onclick = () => selectTrack(1)
+  $('.controls [data-icon=prev]').onclick = () => selectTrack(-1)
+  range.oninput = () => {
+    t = Number(range.value)
+    draw()
+  }
+  // Android recordings and stills retain the app's original colors.
+  const film = $('.film video'),
+    still = $('.film img'),
+    pb = $('.playback')
+  function updateFilm() {
+    pb.innerHTML = icon(film.paused ? 'play' : 'pause')
+    pb.setAttribute('aria-label', film.paused ? '播放实录' : '暂停实录')
+  }
+  film.onplay = film.onpause = updateFilm
+  pb.onclick = () => (film.paused ? film.play().catch(updateFilm) : film.pause())
+  const moods = [
+    ['vinyl', '黑胶唱机'],
+    ['architect', '建筑画框'],
+    ['poster', '静夜画报'],
+    ['quiet', '纯音乐'],
+  ]
+  choices(
+    '.moods',
+    moods.map((m) => m[1]),
+    (i) => {
+      const [id, name] = moods[i],
+        motion = i === 0 || i === 3
+      film.pause()
+      film.hidden = pb.hidden = !motion
+      still.hidden = motion
+      if (motion) {
+        film.src = 'media/' + id + '.webm'
+        film.poster = src(id)
+        film.load()
+        updateFilm()
       } else {
-        manuallyPaused = true;
-        manuallyStarted = false;
-        video.pause();
+        still.src = src(id)
+        still.alt = name
       }
-    });
-    video.addEventListener("play", function () { paint(true); });
-    video.addEventListener("pause", function () { paint(false); });
+    },
+  )
+  $('#watch').onclick = () => {
+    zoom.showModal()
+    $('#zoom .row').hidden = true
+    $('#zoom .caption span').textContent = '逐字歌词 · 沉浸模式 · 黑胶唱机 · 纯音乐（无声实录）'
+    $('.media').innerHTML =
+      '<video controls autoplay playsinline muted poster="images/experience-player.webp"></video>'
+    reel = $('.media video')
+    reel.src = 'media/demo.mp4'
   }
-  bindPreview(heroVideo, document.getElementById("hero-video-toggle"));
-
-  /* 7. Scroll Reveal */
-  var revealItems = Array.prototype.slice.call(document.querySelectorAll("[data-reveal]"));
-  if (!("IntersectionObserver" in window) || motionPreference.matches) {
-    revealItems.forEach(function (item) { item.classList.add("is-visible"); });
-  } else {
-    var revealObserver = new IntersectionObserver(function (entries, observer) {
-      entries.forEach(function (entry) {
-        if (entry.isIntersecting) {
-          entry.target.classList.add("is-visible");
-          observer.unobserve(entry.target);
-        }
-      });
-    }, { threshold: 0.1, rootMargin: "0px 0px -24px 0px" });
-    revealItems.forEach(function (item) { revealObserver.observe(item); });
+  zoom.onclose = () => {
+    reel = null
+    $('.media').replaceChildren()
+    $('#zoom .row').hidden = false
   }
-})();
+  // Screenshot tour.
+  const shots = [
+    ['home', '首页', '从上次听到的地方继续。'],
+    ['discover', '发现', '浏览歌单、榜单与推荐。'],
+    ['library', '我的', '回到收藏、歌单和最近播放。'],
+    ['cloud', '云端', '查看已登录音源的歌单和推荐。'],
+    ['radio', '电台', '从常听与收藏出发，自动续曲。'],
+    ['search', '搜索', '一次搜索，查看多个音源的结果。'],
+    ['player', '播放', '看封面、读歌词，随时调出播放控制。'],
+    ['queue', '队列', '查看接下来要听的歌。'],
+    ['alternates', '换源', '为同一首歌选择其他音源。'],
+    ['lyrics', '找歌词', '手动挑选匹配当前录音的歌词。'],
+    ['quiet', '纯音乐', '没有歌词时，让封面留在画面中央。'],
+    ['sources', '音源', '管理已安装的插件。'],
+    ['settings', '设置', '调整外观、护屏与播放偏好。'],
+    ['phone', '遥控', '在手机上管理播放和歌单。'],
+  ]
+  let active = 0
+  const browse = choices(
+    '.tabs',
+    shots.map((s) => s[1]),
+    (i) => {
+      active = i
+      const [id, title, desc] = shots[i]
+      $('.shot img').src = src(id)
+      $('.shot img').alt = title + ' · 放大截图'
+      $('.viewer .caption span').textContent = desc
+      $('.viewer small').textContent = pad(i + 1) + ' / ' + shots.length
+    },
+  )
+  arrows('.viewer', browse)
+  swipe($('.shot'), browse)
+  $('.shot').onclick = () => openGallery(shots, active)
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && $('nav').classList.contains('open')) menu.click()
+    if (!['ArrowLeft', 'ArrowRight'].includes(e.key) || e.target.matches('input,video') || reel) return
+    const delta = e.key === 'ArrowLeft' ? -1 : 1
+    if (zoom.open) view(delta)
+    else {
+      const rect = $('.shot').getBoundingClientRect()
+      if (rect.top < innerHeight * 0.65 && rect.bottom > innerHeight * 0.35) browse(delta)
+      else if ($('.tv').getBoundingClientRect().bottom > 100) cycle(delta)
+      else return
+    }
+    e.preventDefault()
+  })
+  function cards(selector, data) {
+    const box = $(selector)
+    data.forEach(([id, title], i) => {
+      const b = document.createElement('button')
+      b.innerHTML =
+        (selector === '.devices' ? '<b>' + title + '　↗</b>' : '') +
+        '<img loading="lazy" src="' +
+        src(id) +
+        '" alt="' +
+        title +
+        '">'
+      b.onclick = () => openGallery(data, i)
+      box.append(b)
+    })
+  }
+  cards('.devices', [
+    ['devices/tablet', '平板'],
+    ['devices/car', '车机'],
+    ['devices/phone', '安卓手机'],
+    ['devices/remote', '网页遥控'],
+  ])
+  cards(
+    '.posters',
+    [
+      '多端听歌',
+      '逐字歌词',
+      '氛围画框',
+      '聚会点歌',
+      '手机遥控',
+      '插件接入',
+      '云端歌单',
+      '极光电台',
+      '其他音源',
+      '搜索歌词',
+    ].map((s, i) => ['posters/' + pad(i + 1), s]),
+  )
+  arrows('#posters', (delta) => {
+    const el = $('.posters'),
+      max = el.scrollWidth - el.clientWidth
+    const pos = el.scrollLeft + delta * (el.children[1].offsetLeft - el.children[0].offsetLeft)
+    el.scrollTo({
+      left: pos < -1 ? max : pos > max + 1 ? 0 : pos,
+      behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+    })
+  })
+})()

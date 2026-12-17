@@ -27,7 +27,8 @@ for file in $(device shell run-as tv.prism ls cache/showcase); do
   [[ "$file" =~ ^[a-z-]+\.webp$ ]] || exit 1
   device exec-out run-as tv.prism cat "cache/showcase/$file" > "$run/images/$file"
 done
-for name in quiet vinyl; do
+for name in quiet vinyl listen verse; do
   device exec-out cat "/data/local/tmp/$name.mp4" > "$run/images/$name.mp4"
+  if [[ "$name" == listen || "$name" == verse ]]; then continue; fi
   ffmpeg -nostdin -loglevel error -i "$run/images/$name.mp4" -an -vf fps=24 -c:v libvpx-vp9 -crf 28 -b:v 0 -row-mt 1 -threads 4 -y "$run/images/$name.webm"
 done

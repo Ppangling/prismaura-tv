@@ -44,7 +44,7 @@ try {
     await render(name,html,1200,1600)
     encode(name,'posters/'+name)
   }
-  for (const name of ['home','discover','library','cloud','settings','sources','search','player','lyrics','alternates','quiet','radio','vinyl']) {
+  for (const name of ['home','discover','library','cloud','settings','sources','search','player','lyrics','alternates','quiet','radio','vinyl','ocean','road','queue','architect','poster']) {
     outputs.set(name, 'experience-'+name)
   }
   for (const name of ['car','phone','tablet']) outputs.set(name,'devices/'+name)
@@ -58,7 +58,18 @@ for (const name of outputs.keys()) {
   const data = readFileSync(resolve(dir,name+'.webp'))
   if (data.length < 5000 || data.toString('ascii',8,12) !== 'WEBP') throw Error('Invalid image: '+name)
 }
-for (const name of ['vinyl.webm', 'quiet.webm']) {
+// Re-encode the four silent takes with continuous timestamps for seeking.
+const clips = ['listen','verse','vinyl','quiet']
+execFileSync('ffmpeg', [
+  '-nostdin', '-loglevel', 'error', '-y',
+  ...clips.flatMap(name => ['-i', resolve(dir, name+'.mp4')]),
+  '-filter_complex', clips.map((_, i) =>
+    '['+i+':v]fps=24,'+(i < 2 ? 'trim=duration=5.4,' : '')+'setpts=PTS-STARTPTS[v'+i+']'
+  ).join(';')+';[v0][v1][v2][v3]concat=n=4:v=1:a=0',
+  '-an', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '18', '-movflags', '+faststart',
+  resolve(dir, 'demo.mp4')
+])
+for (const name of ['vinyl.webm', 'quiet.webm', 'demo.mp4']) {
   copyFileSync(resolve(dir,name),resolve('site/media',name))
 }
 for (const [name,target] of outputs) {

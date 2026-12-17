@@ -26,7 +26,7 @@ function device(name, file) {
 }
 
 const info = [
-  ['MULTISCREEN','把音乐带回客厅','为客厅电视而生，同一份 APK 也顺带兼容多端屏幕','Android TV 核心　 /　平板　 /　车机　 /　手机'],
+  ['MULTISCREEN','把音乐带回客厅','为客厅电视而生，一份 APK 适配电视、平板、车机与手机','Android TV 核心　 /　平板　 /　车机　 /　手机'],
   ['LIVE LYRICS','每一个字，都有节奏','跟着歌声逐字点亮，也能切换全屏沉浸','逐字效果取决于音源提供的歌词'],
   ['AMBIENT GALLERY','让电视成为一幅画','一张唱片，一方时钟，或是一幅静夜画报','建筑画框　 /　黑胶唱机　 /　静夜画报'],
   ['PARTY QUEUE','今晚，人人都是 DJ','打开聚会点歌，朋友扫码就能把歌加进队列','同一局域网　 /　浏览器点歌'],
@@ -46,7 +46,7 @@ const layouts = [
   tv + tablet + device('mobile','phone.webp') + card('car','car'),
   card('primary','player') + card('secondary','immersion') + '<div class="subnote">沉浸模式<br>全屏看词　↗</div>',
   card('primary','vinyl') + card('secondary','architect') + card('third','poster'),
-  tv + mobile('party') + '<div class="queue"><b>今晚的歌单</b><div><em>01</em> 红豆 <small>小林 点播</small></div><div><em>02</em> 如愿 <small>阿源 点播</small></div><div><em>03</em> 旋木 <small>小满 点播</small></div></div>',
+  tv + mobile('party') + '<div class="queue"><b>今晚的歌单</b><div><em>01</em> 夏日公路 <small>小林 点播</small></div><div><em>02</em> 月光潮汐 <small>阿源 点播</small></div><div><em>03</em> 漫游月球 <small>小满 点播</small></div></div>',
   tv + tablet + mobile('remote') + '<div class="label l">手机网页遥控</div><div class="label r">平板触控播放</div>',
   card('primary','sources') + card('secondary','discover'),
   device('tv','cloud.webp') + mobile('cloud1') + '<div class="detail">账号歌单<br>每日推荐<br>私人雷达</div>',
@@ -56,8 +56,8 @@ const layouts = [
 ]
 const brand = '<div class="brand"><img src="icon.png">PrismAura <span>极光音乐</span></div>'
 export const banner = `<main class="wide">${wave(false)}<div class="floor"></div>${brand}
-  <h1>手机点歌，<br><b>大屏看词。</b></h1><p>同一 Wi-Fi 下，扫码就能遥控。<br>聚会时，人人都能点歌。</p>
-  <footer>Android TV 6.0+<i></i>无广告<i></i>MIT 开源</footer>${tv}${mobile('remote')}</main>`
+  <h1>把客厅变成<br><b>音乐现场。</b></h1><p>手机扫码点歌，大屏逐字看词。<br>为 Android TV 打造的开源音乐播放器。</p>
+  <footer>Android TV 6.0+<i></i>无广告<i></i>MIT 开源</footer>${device('tv','home.webp')}${mobile('remote')}</main>`
 export const phones = `<main class="phones">${mobile('remote')}${mobile('party')}</main>`
 export const posters = info.map(([tag,title,sub,foot], i) => {
   const name = String(i+1).padStart(2,'0')

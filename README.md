@@ -1,13 +1,13 @@
 <div align="center">
 
-<a href="https://tv-music.240524.xyz/"><img src="site/images/prismaura.webp" width="100%" alt="PrismAura 极光音乐 · 手机点歌，大屏看词。电视播放页与手机网页遥控器"></a>
+<a href="https://tv-music.240524.xyz/"><img src="site/images/prismaura.webp" width="100%" alt="PrismAura 极光音乐 · 把客厅变成音乐现场。电视首页与手机网页遥控器"></a>
 
-**PrismAura 极光音乐 · 为 Android TV 而生的开源客厅音乐播放器**
+**PrismAura 极光音乐 · 为 Android TV 打造的开源音乐播放器**
 
-大屏看封面与逐字歌词，遥控器一键开听；同一 Wi-Fi 下手机扫码点歌与配源，无需另装 App。<br>
-同一份 APK 也顺带兼容平板、车机与安卓手机触控安装。
+用遥控器从上次听到的地方继续，或让朋友扫码点歌。大屏逐字显示歌词，对唱分列两侧，合唱回到中央。<br>
+手机遥控无需安装应用。同一个 APK 也适配平板、车机和安卓手机。
 
-**[下载最新 APK](https://github.com/shellvon/prismaura-tv/releases/latest/download/PrismAura.apk)**　·　[版本说明](https://github.com/shellvon/prismaura-tv/releases/latest)　·　[官网](https://tv-music.240524.xyz/)　·　[多端预览](https://tv-music.240524.xyz/#devices)
+**[下载最新 APK](https://github.com/shellvon/prismaura-tv/releases/latest/download/PrismAura.apk)**　·　[版本说明](https://github.com/shellvon/prismaura-tv/releases/latest)　·　[官网](https://tv-music.240524.xyz/)　·　[试用手机遥控演示](https://tv-music.240524.xyz/#remote)　·　[多端预览](https://tv-music.240524.xyz/#devices)
 
 <p align="center">
   <a href="https://github.com/shellvon/prismaura-tv/releases/latest"><img src="https://shieldcn.dev/github/release/shellvon/prismaura-tv/stable.svg?mode=dark&amp;radius=14&amp;font=geist&amp;split=true&amp;height=28&amp;fontSize=13&amp;labelColor=151619&amp;labelTextColor=e8c78d&amp;labelOpacity=1&amp;color=333230&amp;valueColor=e8c78d&amp;logoColor=e8c78d&amp;label=Release" height="28" alt="最新稳定版"></a>
@@ -31,7 +31,7 @@
 
 <table>
   <tr>
-    <td width="33%"><a href="site/images/posters/01.webp"><img src="site/images/posters/01.webp" width="100%" alt="把音乐带回客厅 · 以 Android TV 为核心，顺带兼容平板、车机与安卓手机"></a></td>
+    <td width="33%"><a href="site/images/posters/01.webp"><img src="site/images/posters/01.webp" width="100%" alt="把音乐带回客厅 · 一份 APK 适配电视、平板、车机与安卓手机"></a></td>
     <td width="33%"><a href="site/images/posters/02.webp"><img src="site/images/posters/02.webp" width="100%" alt="每一个字，都有节奏 · 逐字高亮与全屏沉浸歌词"></a></td>
     <td width="33%"><a href="site/images/posters/03.webp"><img src="site/images/posters/03.webp" width="100%" alt="让电视成为一幅画 · 黑胶唱机、建筑画框与静夜画报"></a></td>
   </tr>
@@ -42,15 +42,15 @@
   </tr>
 </table>
 
-<p align="center"><sub>点开海报查看大图 · <a href="https://tv-music.240524.xyz/#posters">浏览全部 10 张海报</a> · <a href="site/media/lyrics-yrc-demo.webm">逐字歌词实录</a> · <a href="site/media/vinyl.webm">黑胶唱机</a> · <a href="site/media/quiet.webm">纯音乐光晕</a></sub></p>
+<p align="center"><sub>点开海报查看大图 · <a href="https://tv-music.240524.xyz/#posters">浏览全部 10 张海报</a> · <a href="site/media/demo.mp4">播放模式实录</a> · <a href="site/media/vinyl.webm">黑胶唱机</a> · <a href="site/media/quiet.webm">纯音乐光晕</a></sub></p>
 
 <details>
 <summary>展开全部功能与音源要求</summary>
 
-- 📺 **专为电视遥控器打造**：方向键流畅浏览，确定键即开即播；长按确定键或按菜单键呼出上下文操作菜单，返回键逐层恢复焦点，彻底摆脱手机移植版的割裂感。
+- 📺 **专为电视遥控器打造**：方向键浏览，确定键播放，长按确定键或按菜单键打开操作菜单。返回时逐层回到之前选中的条目。
 - 🖼️ **氛围画框与 OLED 客厅护屏**：播放页一键切入「氛围画框」，可在建筑画框、黑胶唱机与静夜画报之间切换，用封面、时钟和单行歌词把闲置电视变成客厅艺术摆件；支持每分钟 OLED 防烧屏亚像素微移，以及无操作自动切入氛围画框、沉浸歌词或纯黑熄屏。
 - 🎉 **聚会点歌台（扫码接龙模式）**：开启聚会点歌后，朋友用微信或相机扫码即可直接搜索点歌、插播下一首并附带点歌昵称，电视角落柔光提示新点歌；客人手机自动隐藏切歌、设置与音源管理，多人同乐不抢遥控器。
-- 🎤 **逐字歌词与沉浸听歌**：封面取色动态点亮暗室并自动压暗保对比度；支持原文、翻译与注音同步滚动、对唱与背景和声独立显示、词级时间戳逐字羽化高亮与间奏呼吸导唱点，触屏与指针设备支持滑动翻词并点按直达进度。插件缺词时可按需开启 [LRCLIB](https://lrclib.net/)、[酷狗](https://www.kugou.com/)、[网易云](https://music.163.com/) 并发兜底，播放页可切换词源、字号与时间校准。
+- 🎤 **逐字歌词与沉浸听歌**：封面取色动态点亮暗室并自动压暗保对比度；支持原文、翻译与注音同步滚动、主唱靠左、对唱靠右、合唱居中，背景和声独立显示、词级时间戳逐字羽化高亮与间奏呼吸导唱点，触屏与指针设备支持滑动翻词并点按直达进度。插件缺词时可按需开启 [LRCLIB](https://lrclib.net/)、[酷狗](https://www.kugou.com/)、[网易云](https://music.163.com/) 并发兜底，播放页可切换词源、字号与时间校准。
 - 🔎 **手动搜索歌词**：电视播放菜单和手机遥控都能按歌名搜索，选择与当前录音匹配的版本，选择仅对本次播放生效。需要音源支持歌词搜索，也可按需开启「跨插件搜索歌词」。
 - ☁️ **云端曲库**：在支持账号内容的音源中分别登录。多个音源可用时，电视「我的 → 云端」和手机遥控的「云端」都能切换音源，按插件能力展示账号歌单、每日推荐和私人雷达。
 - 🎬 **原生大屏 MV 剧院**：支持 MV 的曲目可在播放页或歌曲菜单一键观看；时长相近时自动同频歌曲进度，支持清晰度切换、±6 dB 独立响度平衡、倍速、单曲循环、适应／铺满比例切换，退出 MV 时以 320ms 柔光混音平滑接回音乐。
@@ -82,15 +82,13 @@
 
 [电视横屏](site/images/experience-player.webp) · [安卓手机](site/images/devices/phone.webp) · [平板](site/images/devices/tablet.webp) · [超宽车机](site/images/devices/car.webp) · [手机网页遥控](site/images/devices/remote.webp)
 
-电视、手机、平板和车机界面使用模拟器演示，网页遥控在浏览器中运行。示例音源、账号、歌单和音质信息仅用于展示，实际内容取决于设备和所装音源。
+[在官网浏览完整界面](https://tv-music.240524.xyz/#gallery)，或点击下方播放页查看无声录屏，依次体验逐字歌词、全屏沉浸、黑胶唱机与纯音乐模式。
 
-<a href="site/images/experience-player.webp"><img src="site/images/experience-player.webp" width="100%" alt="PrismAura 播放页截图：王菲《微风细雨（Live）》、封面、歌词与播放控制"></a>
+<a href="site/media/demo.mp4"><img src="site/images/experience-player.webp" width="100%" alt="林晚《逆光而行》演示播放页，点击查看四种播放画面的录屏"></a>
 
-<p align="center"><sub>电视播放页截图 · 王菲《微风细雨（Live）》</sub></p>
+<p align="center"><sub><a href="site/images/experience-player.webp">查看播放页原图</a> · <a href="site/media/demo.mp4">观看播放实录</a> · <a href="https://tv-music.240524.xyz/#stage">切换氛围画框与网页主题</a></sub></p>
 
-<a href="site/media/lyrics-yrc-demo.webm"><img src="site/images/lyrics-yrc-poster.webp" width="100%" alt="王菲《微风细雨（Live）》在 PrismAura 中逐字高亮歌词的实机画面"></a>
-
-<p align="center"><sub>逐字歌词实录 · 网易音源返回 YRC 词级时间戳；逐字效果取决于插件是否提供词级数据，格式与精度因音源而异</sub></p>
+电视、平板、车机与手机截图来自 Android 模拟器，网页遥控截图来自浏览器。演示曲目、歌词、账号和音源为虚构数据，封面使用 AI 生成图像与程序绘制的图形。实际曲库、音质与歌词精度由所装音源决定。
 
 <details>
 <summary>查看更多电视界面与手机遥控截图</summary>
@@ -155,8 +153,8 @@
       <a href="site/images/experience-phone.webp"><img src="site/images/experience-phone.webp" width="100%" alt="手机遥控页面预览"></a>
     </td>
     <td width="50%" align="center">
-      <strong>扫码连接 · 演示二维码指向官网</strong><br><br>
-      <a href="site/images/experience-qr.webp"><img src="site/images/experience-qr.webp" width="100%" alt="手机遥控二维码弹窗预览，演示图二维码指向官网主页"></a>
+      <strong>播放队列 · 查看接下来要听的歌</strong><br><br>
+      <a href="site/images/experience-queue.webp"><img src="site/images/experience-queue.webp" width="100%" alt="电视播放队列预览"></a>
     </td>
   </tr>
   <tr>
@@ -165,13 +163,11 @@
       <a href="site/images/preview-immersive.webp"><img src="site/images/preview-immersive.webp" width="100%" alt="沉浸播放界面预览"></a>
     </td>
     <td width="50%" align="center">
-      <strong>自动护屏熄屏 · 屏幕渐暗，音乐继续</strong><br><br>
-      <a href="site/images/preview-screen-off.webp"><img src="site/images/preview-screen-off.webp" width="100%" alt="自动护屏熄屏界面预览"></a>
+      <strong>黑胶唱机 · 封面、时钟与单行歌词</strong><br><br>
+      <a href="site/images/experience-vinyl.webp"><img src="site/images/experience-vinyl.webp" width="100%" alt="黑胶唱机界面预览"></a>
     </td>
   </tr>
 </table>
-
-<p align="center"><sub>界面截自 Android TV 模拟器；手机页面为界面预览。截图中的二维码仅作演示（指向官网主页），不能用于连接设备。</sub></p>
 
 </details>
 
@@ -191,7 +187,7 @@
 
 沉浸与氛围画框模式下，确定键播放／暂停，上下键切换上一首／下一首（沉浸模式显示无时间轴的纯文本歌词时，上下键滚动歌词），左右键快退／快进 10 秒，返回键退出；暂停时屏幕中央显示柔和暂停提示，播放时保持纯净视野。自动护屏进入纯黑熄屏后，按任意键即可唤醒画面（首键仅唤醒，不会误切歌或退出）。触屏与指针设备在标准和沉浸模式下支持滑动或滚轮翻阅歌词并轻点直达进度。
 
-> [官网界面预览](https://tv-music.240524.xyz/#screens)可以查看云端曲库、歌词搜索、切换音源和手机遥控等操作。演示录屏不含音频。
+> [官网界面预览](https://tv-music.240524.xyz/#gallery)可以查看云端曲库、歌词搜索、切换音源和手机遥控等操作。演示录屏不含音频。
 
 ## 常见问题
 

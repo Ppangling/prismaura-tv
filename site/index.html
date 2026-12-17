@@ -1,544 +1,294 @@
 <!doctype html>
-<html lang="zh-CN" data-room-theme="gold" data-scene="lyrics">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>PrismAura 极光音乐 · 把音乐带回客厅</title>
-  <meta name="description" content="为 Android TV 而生的开源客厅音乐播放器。遥控器流畅操作、逐字歌词、氛围画框与局域网手机扫码点歌，同一份 APK 也顺带兼容平板、车机与手机。">
-  <meta name="theme-color" content="#090806">
-  <link rel="canonical" href="https://tv-music.240524.xyz/">
-  <meta property="og:type" content="website">
-  <meta property="og:locale" content="zh_CN">
-  <meta property="og:site_name" content="PrismAura 极光音乐">
-  <meta property="og:title" content="PrismAura 极光音乐 · 把音乐带回客厅">
-  <meta property="og:description" content="为 Android TV 而生的开源客厅音乐播放器。遥控器流畅操作、逐字歌词、氛围画框与局域网手机扫码点歌，同一份 APK 也顺带兼容平板、车机与手机。">
-  <meta property="og:url" content="https://tv-music.240524.xyz/">
-  <meta property="og:image" content="https://tv-music.240524.xyz/images/prismaura.webp">
-  <meta property="og:image:width" content="1600">
-  <meta property="og:image:height" content="830">
-  <meta property="og:image:alt" content="PrismAura 极光音乐，手机点歌，大屏看词">
-  <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:image" content="https://tv-music.240524.xyz/images/prismaura.webp">
-  <link rel="icon" href="./images/icon.png" type="image/png">
-  <link rel="stylesheet" href="./fonts.css">
-  <link rel="stylesheet" href="./tokens.css">
-  <link rel="stylesheet" href="./site.css">
-  <link rel="stylesheet" href="./showcase.css">
-</head>
-<body>
-<a class="skip-link" href="#main">跳到正文</a>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>PrismAura 极光音乐 · 把客厅变成音乐现场</title>
+    <meta
+      name="description"
+      content="为 Android TV 而生的开源客厅音乐播放器。遥控器流畅操作、逐字歌词、氛围画框与局域网手机扫码点歌，同一份 APK 适配平板、车机与安卓手机。"
+    />
+    <meta name="theme-color" content="#0c0b0d" />
+    <link rel="canonical" href="https://tv-music.240524.xyz/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:site_name" content="PrismAura 极光音乐" />
+    <meta property="og:title" content="PrismAura 极光音乐 · 把客厅变成音乐现场" />
+    <meta
+      property="og:description"
+      content="为 Android TV 而生的开源客厅音乐播放器。遥控器流畅操作、逐字歌词、氛围画框与局域网手机扫码点歌，同一份 APK 适配平板、车机与安卓手机。"
+    />
+    <meta property="og:url" content="https://tv-music.240524.xyz/" />
+    <meta property="og:image" content="https://tv-music.240524.xyz/images/prismaura.webp" />
+    <meta property="og:image:width" content="1600" />
+    <meta property="og:image:height" content="830" />
+    <meta property="og:image:alt" content="PrismAura 极光音乐，把客厅变成音乐现场" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://tv-music.240524.xyz/images/prismaura.webp" />
+    <link rel="icon" href="./images/icon.png" type="image/png" />
+    <link rel="stylesheet" href="./fonts.css" />
+    <link rel="stylesheet" href="./base.css" />
+    <link rel="stylesheet" href="./showcase.css" />
+    <link rel="stylesheet" href="./site.css" />
+    <script defer src="./site.js"></script>
+  </head>
 
-<div class="room-ambient" aria-hidden="true"></div>
-
-<header class="topbar">
-  <div class="container topbar__inner">
-    <a class="brand" href="#top" aria-label="PrismAura 极光音乐">
-      <img src="./images/icon.png" alt="" width="34" height="34">
-      <span><b>PrismAura</b><small>极光音乐</small></span>
-    </a>
-    <nav class="nav-links" aria-label="页面导航">
-      <a href="#story">客厅体验</a>
-      <a href="#features">核心特性</a>
-      <a href="#themes">三套气质</a>
-      <a href="#screens">界面实录</a>
-      <a href="#devices">多端预览</a>
-      <a href="#posters">海报</a>
-      <a class="nav-github" href="https://github.com/shellvon/prismaura-tv" aria-label="PrismAura on GitHub">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .9a11.1 11.1 0 0 0-3.51 21.63c.56.1.76-.24.76-.54v-2.08c-3.1.67-3.75-1.32-3.75-1.32-.51-1.29-1.24-1.63-1.24-1.63-1.02-.7.08-.69.08-.69 1.13.08 1.73 1.16 1.73 1.16 1 .1.76 2.14 3.14 1.53.1-.72.4-1.2.7-1.48-2.48-.28-5.09-1.24-5.09-5.52 0-1.22.44-2.22 1.16-3-.12-.28-.5-1.42.11-2.96 0 0 .95-.3 3.05 1.15a10.6 10.6 0 0 1 5.55 0c2.1-1.45 3.04-1.15 3.04-1.15.61 1.54.23 2.68.11 2.96.72.78 1.15 1.78 1.15 3 0 4.29-2.62 5.23-5.11 5.51.4.35.75 1.03.75 2.08v3.08c0 .3.2.65.77.54A11.1 11.1 0 0 0 12 .9Z"/></svg>
-        <span>GitHub</span>
+  <body id="top">
+    <a class="skip" href="#main">跳到正文</a>
+    <header class="wrap">
+      <a href="#top" class="brand">
+        <img src="images/icon.png" alt="" />
+        PrismAura
       </a>
-      <a class="nav-cta" href="https://github.com/shellvon/prismaura-tv/releases/latest">获取 APK <span aria-hidden="true">↗</span></a>
-    </nav>
-  </div>
-</header>
-
-<main id="main">
-  <!-- 1. Cinema Darkroom Hero: Full-width living-room TV stage -->
-  <section class="hero" id="top" aria-labelledby="hero-title">
-    <div class="container hero__inner">
-      <div class="hero__intro" data-reveal>
-        <p class="eyebrow"><span class="eyebrow__dot"></span>ANDROID TV · OPEN SOURCE</p>
-        <h1 id="hero-title">一道光，照进<em>客厅的音乐厅</em>。</h1>
-        <p class="hero__lead">电视上看逐字歌词，遥控器一键开听，手机扫码就能点歌。<br>同一份 APK 也顺带兼容平板、车机，装进安卓手机当小彩蛋也能用。</p>
-        <div class="hero__actions">
-          <a class="btn btn--gold" href="https://github.com/shellvon/prismaura-tv/releases/latest">下载 APK <span aria-hidden="true">↗</span></a>
-          <a class="btn btn--ghost" href="#story">看看客厅体验 <span aria-hidden="true">↓</span></a>
-        </div>
+      <nav id="nav" aria-label="页面导航">
+        <a href="#remote">手机点歌</a>
+        <a href="#stage">播放体验</a>
+        <a href="#gallery">界面导览</a>
+        <a href="#devices">多端适配</a>
+        <a href="#start">安装指南</a>
+      </nav>
+      <div class="row">
+        <button
+          class="round"
+          id="theme"
+          aria-label="切换网页主题"
+          title="切换网页主题"
+          data-icon="sun"
+        ></button>
+        <a class="git pill" href="https://github.com/shellvon/prismaura-tv">
+          <i data-icon="git"></i>
+          GitHub
+          <i data-icon="external"></i>
+        </a>
+        <button
+          id="menu"
+          aria-label="导航菜单"
+          aria-controls="nav"
+          aria-expanded="false"
+          data-icon="menu"
+        ></button>
       </div>
-
-      <div class="cinema-stage" data-reveal>
-        <div class="tv-frame" id="hero-tv">
-          <div class="tv-frame__glow" aria-hidden="true"></div>
-          <div class="tv-frame__screen">
-            <!-- Scene 1: Real YRC Word-Sync Video -->
-            <div class="hero-scene is-active" data-hero-scene="lyrics">
-              <video id="hero-video" data-label="逐字歌词实录" poster="./images/lyrics-yrc-poster.webp" width="1280" height="720" muted loop playsinline preload="metadata" aria-label="实机录屏：王菲《微风细雨（Live）》逐字歌词高亮">
-                <source src="./media/lyrics-yrc-demo.webm" type="video/webm">
-              </video>
-              <button class="video-toggle" id="hero-video-toggle" type="button" aria-label="暂停逐字歌词演示" aria-pressed="false"><span></span></button>
-              <div class="tv-overlay-badge"><span>YRC · 逐字羽化高亮</span><span>FLAC 24/96</span></div>
+    </header>
+    <main id="main">
+      <section class="hero">
+        <div class="glow"></div>
+        <svg class="waves" viewBox="0 0 1600 800" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="r">
+              <stop stop-color="#ffcea6" stop-opacity="0" />
+              <stop offset=".38" stop-color="#ff9a57" />
+              <stop offset=".64" stop-color="#fe4220" />
+              <stop offset="1" stop-color="#ffaf72" />
+            </linearGradient>
+          </defs>
+          <g fill="none" stroke="url(#r)"></g>
+        </svg>
+        <div class="wrap split">
+          <div class="intro">
+            <div class="label">
+              <i class="signal"></i>
+              极光音乐
+              <span>/</span>
+              ANDROID TV
             </div>
-
-            <!-- Scene 2: Live Ambient Gallery Clock (1:1 matched with real TV AmbientGallery) -->
-            <div class="hero-scene hero-gallery" data-hero-scene="gallery" hidden>
-              <div class="hero-gallery__wash" aria-hidden="true"></div>
-              <div class="hero-gallery__grid">
-                <div class="hero-gallery__left">
-                  <div class="hero-gallery__clock" id="live-gallery-clock" data-live-clock>21:42</div>
-                  <div class="hero-gallery__date" id="live-gallery-date" data-live-date>11月29日 · 星期日</div>
-                  <i class="hero-gallery__rule" aria-hidden="true"></i>
-                  <div class="hero-gallery__track">
-                    <span class="eq-bars" aria-hidden="true"><i></i><i></i><i></i></span>
-                    <b>微风细雨 (Live)</b>
-                    <span>· 王菲</span>
-                  </div>
-                  <p class="hero-gallery__whisper">微风吹着浮云，细雨漫漫飘落大地</p>
-                </div>
-                <div class="hero-gallery__right">
-                  <div class="hero-gallery__halo" aria-hidden="true"></div>
-                  <div class="hero-gallery__sleeve">
-                    <img src="./images/cover-faye-live.webp" width="518" height="518" alt="氛围画框专辑封面：王菲 微风细雨 (Live)" loading="lazy">
-                  </div>
-                </div>
-              </div>
-              <div class="hero-gallery__footer" aria-hidden="true">
-                <div class="hero-gallery__rail"><i style="width: 36%"></i></div>
-                <div class="hero-gallery__meta">
-                  <span class="hero-gallery__time"><i>❚❚</i> 01:12</span>
-                  <span class="hero-gallery__hint">确定暂停 · ← → 调进度 · 返回退出画框</span>
-                  <span class="hero-gallery__time">-02:09</span>
-                </div>
-              </div>
-            </div>
-
-            <!-- Scene 3: Party Jukebox -->
-            <div class="hero-scene hero-party" data-hero-scene="party" hidden>
-              <img src="./images/experience-player.webp" width="1920" height="1080" alt="PrismAura 聚会点歌台画面" loading="lazy">
-              <div class="hero-party__toast" id="hero-party-toast">
-                <span class="hero-party__ico" aria-hidden="true">♪</span>
-                <div>
-                  <b id="hero-toast-badge">阿哲 插播下一首</b>
-                  <span id="hero-toast-song">晴天 · 周杰伦</span>
-                </div>
-              </div>
-              <div class="tv-overlay-badge"><span>聚会点歌台 · 多人扫码接龙</span><span>锁定切歌与设置</span></div>
-            </div>
-
-            <!-- Scene 4: Immersion -->
-            <div class="hero-scene" data-hero-scene="immersion" hidden>
-              <img src="./images/preview-immersive.webp" width="1920" height="1080" alt="PrismAura 沉浸模式：全屏居中歌词与封面光晕" loading="lazy">
-              <div class="tv-overlay-badge"><span>沉浸模式 · 纯享居中歌词</span><span>10 秒自动隐去控件</span></div>
+            <h1>
+              把客厅变成
+              <br />
+              <em>音乐现场。</em>
+            </h1>
+            <p>
+              手机扫码点歌，大屏逐字看词。
+              <br />
+              为 Android TV 打造的开源音乐播放器。
+            </p>
+            <div class="row actions">
+              <a
+                class="pill primary"
+                href="https://github.com/shellvon/prismaura-tv/releases/latest/download/PrismAura.apk"
+              >
+                <i data-icon="download"></i>
+                下载 APK
+              </a>
+              <button class="pill" id="watch" aria-haspopup="dialog">
+                <i data-icon="play"></i>
+                观看演示
+              </button>
             </div>
           </div>
-          <div class="tv-stand" aria-hidden="true"></div>
-        </div>
-
-        <div class="stage-dock" role="tablist" aria-label="切换客厅大屏场景">
-          <button class="dock-btn is-active" type="button" role="tab" aria-selected="true" data-switch-scene="lyrics">
-            <span>01</span><b>逐字歌词</b><small>真实录屏</small>
-          </button>
-          <button class="dock-btn" type="button" role="tab" aria-selected="false" data-switch-scene="gallery">
-            <span>02</span><b>氛围画框</b><small>实时时钟</small>
-          </button>
-          <button class="dock-btn" type="button" role="tab" aria-selected="false" data-switch-scene="party">
-            <span>03</span><b>聚会点歌台</b><small>多人接龙</small>
-          </button>
-          <button class="dock-btn" type="button" role="tab" aria-selected="false" data-switch-scene="immersion">
-            <span>04</span><b>沉浸暗室</b><small>纯享歌词</small>
-          </button>
-        </div>
-      </div>
-
-      <div class="hero__facts" aria-label="核心特性">
-        <span>Android TV 6.0+</span><i></i><span>零广告 · MIT 开源</span><i></i><span>MusicFree 插件生态</span><i></i><span>零安装局域网手机协同</span>
-      </div>
-    </div>
-  </section>
-
-  <!-- Scroll-Driven Dual-Screen Narrative (PC Sticky Stage + Mobile Native Flow) -->
-  <section class="section story-section" id="story" aria-labelledby="story-title">
-    <div class="container">
-      <div class="section-head" data-reveal>
-        <p class="eyebrow"><span class="eyebrow__num">01</span> LIVING ROOM CHOREOGRAPHY</p>
-        <h2 id="story-title">电视留给光影与声场，<br>输入与点歌交给手边。</h2>
-        <p>打开电视上的「手机遥控」，同一局域网里的手机扫码就能输入歌名、管理音源或加入点歌队列。</p>
-      </div>
-
-      <div class="story-layout">
-        <!-- Sticky visual monitor on PC -->
-        <div class="story-sticky" aria-live="polite">
-          <div class="story-monitor" data-story-view="gallery">
-            <div class="story-monitor__chrome">
-              <span class="story-monitor__dot"></span>
-              <span id="story-monitor-label">AMBIENT GALLERY · 客厅氛围画框</span>
-            </div>
-            <div class="story-monitor__stage">
-              <div class="hero-gallery hero-gallery--compact" id="story-gallery-live">
-                <div class="hero-gallery__wash" aria-hidden="true"></div>
-                <div class="hero-gallery__grid">
-                  <div class="hero-gallery__left">
-                    <div class="hero-gallery__clock" data-live-clock>21:42</div>
-                    <div class="hero-gallery__date" data-live-date>11月29日 · 星期日</div>
-                    <i class="hero-gallery__rule" aria-hidden="true"></i>
-                    <div class="hero-gallery__track">
-                      <span class="eq-bars" aria-hidden="true"><i></i><i></i><i></i></span>
-                      <b>微风细雨 (Live)</b>
-                      <span>· 王菲</span>
-                    </div>
-                    <p class="hero-gallery__whisper">微风吹着浮云，细雨漫漫飘落大地</p>
-                  </div>
-                  <div class="hero-gallery__right">
-                    <div class="hero-gallery__halo" aria-hidden="true"></div>
-                    <div class="hero-gallery__sleeve">
-                      <img src="./images/cover-faye-live.webp" width="518" height="518" alt="氛围画框专辑封面" loading="lazy">
-                    </div>
-                  </div>
-                </div>
-                <div class="hero-gallery__footer" aria-hidden="true">
-                  <div class="hero-gallery__rail"><i style="width: 36%"></i></div>
-                  <div class="hero-gallery__meta">
-                    <span class="hero-gallery__time"><i>❚❚</i> 01:12</span>
-                    <span class="hero-gallery__hint">确定暂停 · ← → 调进度 · 返回退出画框</span>
-                    <span class="hero-gallery__time">-02:09</span>
-                  </div>
-                </div>
-              </div>
-              <img id="story-monitor-img" src="./images/experience-player.webp" width="1920" height="1080" alt="PrismAura 客厅大屏场景预览" hidden>
-              <div class="story-monitor__party-toast" id="story-live-toast" aria-hidden="true">
-                <b id="story-toast-who">♪ 你 插播下一首</b>
-                <span id="story-toast-track">晴天 · 周杰伦</span>
-              </div>
-            </div>
-            <div class="story-monitor__bar">
-              <span id="story-monitor-caption">封面色彩柔化入墙，让闲置屏幕化作低眩光艺术时钟</span>
-              <span class="story-monitor__step" id="story-monitor-step">01 / 04</span>
+          <div class="show">
+            <button class="tv" aria-label="放大电视画面">
+              <img src="images/experience-home.webp" alt="电视首页" />
+              <b></b>
+              <b></b>
+            </button>
+            <div class="sceneRow">
+              <div class="scenes rail" aria-label="首屏画面"></div>
+              <div class="covers rail" aria-label="切换首页专辑"></div>
             </div>
           </div>
         </div>
-
-        <!-- Scrolling Chapters -->
-        <div class="story-chapters">
-          <article class="chapter is-active" data-chapter="gallery" data-label="AMBIENT GALLERY · 客厅氛围画框" data-caption="封面色彩柔化入墙，无操作自动切入氛围画框或纯黑熄屏" data-step="01 / 04" data-reveal>
-            <span class="chapter__num">01 · 不看屏幕的时候</span>
-            <h3>让电视成为一幅画。</h3>
-            <p>播放页一键进入「氛围画框」。想看时间，选建筑画框。想看唱片缓缓转动，选黑胶唱机。只想留下封面和一句歌词，就选静夜画报。电视和手机遥控都能切换。</p>
-            <div class="chapter__tags"><span>低眩光大时钟</span><span>OLED 防烧屏微移</span><span>无操作自动护屏</span></div>
-          </article>
-
-          <article class="chapter" data-chapter="party" data-label="PARTY JUKEBOX · 聚会扫码点歌台" data-img="./images/experience-player.webp" data-caption="朋友扫码即点即排，电视右下角柔光提示，不打断当前播放" data-step="02 / 04" data-reveal>
-            <span class="chapter__num">02 · 朋友来家里做客</span>
-            <h3>开启聚会点歌台，人人扫码接龙不抢遥控器。</h3>
-            <p>同一 Wi-Fi 下微信或相机扫码，朋友手机自动进入极简「点歌 + 待播队列」双栏，自动锁死切歌、设置与音源管理权限。点歌或插播下一首，电视角落即刻亮起柔光提示。</p>
-            <!-- Interactive Try-It Phone Strip (works on both PC & Mobile!) -->
-            <div class="try-phone" aria-label="交互演示：模拟手机向电视点歌">
-              <div class="try-phone__head">
-                <span>试试看 · 模拟朋友手机点歌</span>
-                <small id="try-phone-status">点击即在电视预览角标</small>
+      </section>
+      <div id="features" class="wrap benefits"></div>
+      <section id="remote" class="wrap chapter">
+        <span id="story"></span>
+        <div class="label">01　/　PHONE REMOTE</div>
+        <h2>下一首，朋友来点。</h2>
+        <p>同一 Wi-Fi 下，扫码打开网页遥控器。朋友也能加入聚会点歌，无需另装 App。</p>
+        <div class="duo">
+          <div class="mobile">
+            <div class="hand">
+              <div class="notch"></div>
+              <div class="mini">
+                <b>极光音乐</b>
+                <i data-icon="cast"></i>
               </div>
-              <div class="try-phone__rows">
-                <div class="try-row">
-                  <span><b>晴天</b><small>周杰伦 · 插播下一首</small></span>
-                  <button type="button" class="try-btn try-btn--gold" data-demo-song="晴天 · 周杰伦" data-demo-who="♪ 你 插播下一首">插播</button>
-                </div>
-                <div class="try-row">
-                  <span><b>富士山下</b><small>陈奕迅 · 加入队尾</small></span>
-                  <button type="button" class="try-btn" data-demo-song="富士山下 · 陈奕迅" data-demo-who="♪ 朋友 点歌">点歌</button>
-                </div>
+              <img class="cover" alt="" />
+              <b class="song"></b>
+              <small class="artist"></small>
+              <input aria-label="播放进度" type="range" min="0" max="200" value="18" />
+              <div class="time">
+                <span>00:18</span>
+                03:21
+              </div>
+              <div class="controls">
+                <button data-icon="prev" aria-label="上一首"></button>
+                <button class="toggle"></button>
+                <button data-icon="next" aria-label="下一首"></button>
               </div>
             </div>
-          </article>
-
-          <article class="chapter" data-chapter="mv" data-label="NATIVE MV THEATER · 原生大屏 MV 剧院" data-img="./images/experience-mv.webp" data-caption="音画智能同频续接，支持 ±6 dB 独立响度平衡与多清晰度切换" data-step="03 / 04" data-reveal>
-            <span class="chapter__num">03 · 想看现场画面</span>
-            <h3>从歌曲无缝切进 MV，退出绝不炸耳。</h3>
-            <p>当 MV 与当前歌曲时长相近时，打开 MV 自动同频续接当前进度；内置 -6 ~ +6 dB 独立响度平衡、倍速、单曲循环与画面铺满，退出 MV 时以 320ms 柔光混音平滑接回音乐。</p>
-            <div class="chapter__tags"><span>进度智能同频</span><span>±6 dB 音量平衡</span><span>320ms 柔光混音</span></div>
-          </article>
-
-          <article class="chapter" data-chapter="source" data-label="OPEN ECOSYSTEM · 同屏扫码配源" data-img="./images/experience-source-qr.webp" data-caption="添加音源同屏出码，手机粘贴整段分享文案自动提取链接" data-step="04 / 04" data-reveal>
-            <span class="chapter__num">04 · 音源完全属于你</span>
-            <h3>同屏扫码粘贴订阅，兼容 MusicFree 插件生态。</h3>
-            <p>不再用遥控器逐个敲网址。打开「添加音源」左侧直接亮起代填二维码，手机粘贴微信整段分享文案自动提取链接，提交后自动聚焦确认键。支持多源聚合搜索、本机曲库优先检索与三方逐字词库兜底。</p>
-            <div class="chapter__tags"><span>同屏扫码代填</span><span>自动提取分享链接</span><span>播放失败自动换源</span></div>
-          </article>
+          </div>
+          <div class="mock">
+            <div class="track">
+              <img class="cover" alt="" />
+              <b class="song"></b>
+              <small class="artist"></small>
+            </div>
+            <div class="words"></div>
+            <div class="status"></div>
+          </div>
         </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- 3. Scannable Feature Capabilities (Rational Decision Layer) -->
-  <section class="section features-section" id="features" aria-labelledby="features-title">
-    <div class="container">
-      <div class="section-head" data-reveal>
-        <p class="eyebrow"><span class="eyebrow__num">02</span> BUILT FOR REAL LISTENING</p>
-        <h2 id="features-title">不只是好看，<br>每个细节都经得起每天听。</h2>
-        <p>在克制的客厅美学背后，是一套不妥协、不绑架用户的开源播放器底座。</p>
-      </div>
-      <div class="features-grid">
-        <article class="feat-item" data-reveal>
-          <span class="feat-item__num">01</span>
-          <h3>多音源聚合与自动换源</h3>
-          <p>兼容 MusicFree 插件生态，多音源独立沙箱常驻加速跨源切歌与搜索，支持自定义音源优先级排序与单源版本锁定；单档不可用自动降档，开启自动换源后按音源健康度无缝切换并记住可用源。</p>
-        </article>
-        <article class="feat-item" data-reveal>
-          <span class="feat-item__num">02</span>
-          <h3>零广告、无遥测、数据归己</h3>
-          <p>不内置任何广告 SDK 与集中统计上报。收藏、歌单与播放历史全部保存在电视本机，通过手机网页随时导出与恢复全量 JSON 备份，也支持直接导入 MusicFree 备份。</p>
-        </article>
-        <article class="feat-item" data-reveal>
-          <span class="feat-item__num">03</span>
-          <h3>真实解码格式与无缝预加载</h3>
-          <p>播放页直接呈现真实解码流规格（如 FLAC 24/96、MP3 320k）；曲目尾声提前预热下一首流媒体与歌词，减少切歌停顿。</p>
-        </article>
-        <article class="feat-item" data-reveal>
-          <span class="feat-item__num">04</span>
-          <h3>逐字同步，也能自己找歌词</h3>
-          <p>原文、翻译和注音随歌声滚动。遇到缺词或版本不对，可用支持歌词搜索的音源按歌名查找，也可开启跨插件搜索或补充词库。</p>
-        </article>
-        <article class="feat-item" data-reveal>
-          <span class="feat-item__num">05</span>
-          <h3>不想选歌，交给极光电台</h3>
-          <p>在收藏、最近播放与音源每日推荐、私人雷达及推荐榜单之间去重混播并自动续曲，下班回家按一下确定键就能持续听上一整晚。</p>
-        </article>
-        <article class="feat-item" data-reveal>
-          <span class="feat-item__num">06</span>
-          <h3>遥控、触屏与指针</h3>
-          <p>兼容 Android 6.0+ 电视、盒子与投影仪，支持方向键逐层回焦、平板触控和智慧屏指针。车机可开启启动自动续播。</p>
-        </article>
-      </div>
-    </div>
-  </section>
-
-  <!-- 4. Live Interactive Theme Switcher: Actually restyles the whole website! -->
-  <section class="section themes-section" id="themes" aria-labelledby="themes-title">
-    <div class="container themes-box" data-reveal>
-      <div class="themes-box__copy">
-        <p class="eyebrow"><span class="eyebrow__num">03</span> THREE ATMOSPHERES</p>
-        <h2 id="themes-title">三套气质，点击即刻换灯。</h2>
-        <p>极夜暖金、晨光白瓷、静谧黑白——只改变房间与界面的光影基调，绝不给专辑封面叠加廉价滤镜。点击下方按钮，直接把当前网页切换成对应主题感受一下。</p>
-      </div>
-      <div class="theme-picker" role="group" aria-label="实时预览三种主题配色">
-        <button class="theme-card is-active" type="button" data-pick-theme="gold" aria-pressed="true">
-          <span class="swatch swatch--gold"></span>
-          <b>极夜暖金</b>
-          <small>暗室暖光 · 默认</small>
-        </button>
-        <button class="theme-card" type="button" data-pick-theme="porcelain" aria-pressed="false">
-          <span class="swatch swatch--porcelain"></span>
-          <b>晨光白瓷</b>
-          <small>日间客厅 · 温润纸感</small>
-        </button>
-        <button class="theme-card" type="button" data-pick-theme="mono" aria-pressed="false">
-          <span class="swatch swatch--mono"></span>
-          <b>静谧黑白</b>
-          <small>OLED 极简 · 纯粹对比</small>
-        </button>
-      </div>
-    </div>
-  </section>
-
-  <!-- 5. Real App Screens Showcase -->
-  <section class="section screens-section" id="screens" aria-labelledby="screens-title">
-    <div class="container">
-      <div class="section-head" data-reveal>
-        <p class="eyebrow"><span class="eyebrow__num">04</span> REAL TV &amp; MOBILE SCREENS</p>
-        <h2 id="screens-title">用方向键逛逛曲库。</h2>
-        <p>用左右方向键切换页面，点开截图查看细节。</p>
-      </div>
-
-      <div class="screen-tabs" role="tablist" aria-label="PrismAura 产品界面">
-        <button class="screen-tab is-active" id="tab-home" type="button" role="tab" aria-selected="true" aria-controls="screen-panel" tabindex="0" data-screen="home"><span>01</span>首页</button>
-        <button class="screen-tab" id="tab-discover" type="button" role="tab" aria-selected="false" aria-controls="screen-panel" tabindex="-1" data-screen="discover"><span>02</span>发现</button>
-        <button class="screen-tab" id="tab-library" type="button" role="tab" aria-selected="false" aria-controls="screen-panel" tabindex="-1" data-screen="library"><span>03</span>我的</button>
-        <button class="screen-tab" id="tab-cloud" type="button" role="tab" aria-selected="false" aria-controls="screen-panel" tabindex="-1" data-screen="cloud"><span>04</span>云端</button>
-        <button class="screen-tab" id="tab-radio" type="button" role="tab" aria-selected="false" aria-controls="screen-panel" tabindex="-1" data-screen="radio"><span>05</span>电台</button>
-        <button class="screen-tab" id="tab-search" type="button" role="tab" aria-selected="false" aria-controls="screen-panel" tabindex="-1" data-screen="search"><span>06</span>搜索</button>
-        <button class="screen-tab" id="tab-alternates" type="button" role="tab" aria-selected="false" aria-controls="screen-panel" tabindex="-1" data-screen="alternates"><span>07</span>换源</button>
-        <button class="screen-tab" id="tab-lyrics" type="button" role="tab" aria-selected="false" aria-controls="screen-panel" tabindex="-1" data-screen="lyrics"><span>08</span>找歌词</button>
-        <button class="screen-tab" id="tab-quiet" type="button" role="tab" aria-selected="false" aria-controls="screen-panel" tabindex="-1" data-screen="quiet"><span>09</span>纯音乐</button>
-        <button class="screen-tab" id="tab-settings" type="button" role="tab" aria-selected="false" aria-controls="screen-panel" tabindex="-1" data-screen="settings"><span>10</span>设置</button>
-        <button class="screen-tab" id="tab-qr" type="button" role="tab" aria-selected="false" aria-controls="screen-panel" tabindex="-1" data-screen="qr"><span>11</span>扫码</button>
-        <button class="screen-tab" id="tab-phone" type="button" role="tab" aria-selected="false" aria-controls="screen-panel" tabindex="-1" data-screen="phone"><span>12</span>遥控</button>
-      </div>
-
-      <div class="screen-panel" id="screen-panel" role="tabpanel" aria-labelledby="tab-home" tabindex="0">
-        <div class="screen-panel__media">
-          <a class="screen-panel__frame" href="./images/experience-home.webp" aria-label="放大查看当前界面">
-            <img id="screen-image" src="./images/experience-home.webp" width="1920" height="1080" alt="首页当前播放王菲《微风细雨（Live）》的界面">
-          </a>
+        <div class="demoBar">
+          <div class="rail tracks"></div>
+          <div class="rail modes"></div>
         </div>
-        <div class="screen-panel__copy" aria-live="polite">
-          <span class="screen-panel__index" id="screen-index">01 / 12</span>
-          <h3 id="screen-heading">回到首页，接着听。</h3>
-          <p id="screen-description">继续播放、最近播放与极光电台从这里开始，正在播放的曲目始终留在视线焦点。</p>
-          <p class="screen-panel__footnote" id="screen-note">首页内容随你的本机播放记录变化。</p>
-          <div class="screen-panel__controls"><span><i></i> <span id="screen-tag">TV · HOME</span></span><span>点击截图查看大图</span></div>
+        <small class="note">
+          网页模拟联动 · 无声演示，可切歌、拖动进度或切换歌词排版。逐字与对唱效果取决于歌词数据。
+        </small>
+      </section>
+      <section id="stage" class="chapter">
+        <div class="wrap stageGrid">
+          <div>
+            <div class="label">02　/　AMBIENCE</div>
+            <h2>让电视成为一幅画。</h2>
+            <p>放下遥控器，换一种方式听歌。</p>
+            <div class="moods"></div>
+            <div id="themes" class="rail themes" aria-label="网页配色"></div>
+            <small class="note">切换网页主题，原始画面保持原色。</small>
+          </div>
+          <div class="film">
+            <video
+              poster="images/experience-vinyl.webp"
+              muted
+              playsinline
+              loop
+              preload="none"
+              aria-label="电视播放模式实录"
+            ></video>
+            <img alt="播放模式截图" />
+            <button class="round playback"></button>
+          </div>
         </div>
+      </section>
+      <section class="wrap chapter" id="gallery">
+        <span id="screens"></span>
+        <div class="label">03　/　PRODUCT TOUR</div>
+        <h2>用方向键，逛逛曲库。</h2>
+        <p>左右切换画面，点击截图放大。电视界面截自 Android TV 模拟器，手机遥控界面截自浏览器。</p>
+        <div class="rail tabs"></div>
+        <div class="viewer">
+          <button class="shot">
+            <img loading="lazy" alt="" />
+            <i data-icon="zoom"></i>
+          </button>
+          <div class="caption">
+            <span></span>
+            <div class="row">
+              <small></small>
+              <button class="round" aria-label="上一张" data-icon="left"></button>
+              <button class="round" aria-label="下一张" data-icon="right"></button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section class="wrap chapter" id="devices">
+        <div class="label">04　/　DEVICES</div>
+        <h2>离开沙发，也能听。</h2>
+        <p>同一个 APK 适配车机、平板与安卓手机。只想遥控电视时，手机浏览器就够了。</p>
+        <div class="devices"></div>
+      </section>
+      <section class="wrap chapter" id="posters">
+        <div class="label">05　/　COLLECTION</div>
+        <div class="caption">
+          <h2>十张海报，十种听法。</h2>
+          <div class="row">
+            <button class="round" data-icon="left" aria-label="向前浏览"></button>
+            <button class="round" data-icon="right" aria-label="向后浏览"></button>
+          </div>
+        </div>
+        <div class="posters"></div>
+      </section>
+      <section id="start" class="chapter">
+        <span id="download"></span>
+        <div class="wrap">
+          <div class="label">06　/　GET STARTED</div>
+          <h2>今晚，听点什么？</h2>
+          <div class="steps">
+            <article>
+              <h3>01　安装播放器</h3>
+              <p>下载 APK，传到 Android 6.0 及以上的电视或盒子上安装。</p>
+            </article>
+            <article>
+              <h3>02　接入音源</h3>
+              <p>应用不内置音源。在设置中添加你信任的 MusicFree 兼容插件。</p>
+            </article>
+            <article>
+              <h3>03　开始听歌</h3>
+              <p>用遥控器选歌，或打开「手机遥控」，在同一局域网内扫码操作。</p>
+            </article>
+          </div>
+          <div class="row actions">
+            <a
+              class="pill primary"
+              href="https://github.com/shellvon/prismaura-tv/releases/latest/download/PrismAura.apk"
+            >
+              <i data-icon="download"></i>
+              下载最新 APK
+            </a>
+            <a href="https://github.com/shellvon/prismaura-tv/releases/latest">版本说明 ↗</a>
+            <a href="https://github.com/shellvon/prismaura-tv/blob/main/docs/PLUGIN_API.md">插件接入 ↗</a>
+          </div>
+        </div>
+      </section>
+    </main>
+    <footer class="wrap">
+      <a class="brand" href="#top">
+        <img src="images/icon.png" alt="" />
+        PrismAura
+      </a>
+      <small>虚构曲目与演示歌词 · AI 生成封面与原创图形</small>
+      <a href="#top">回到顶部 ↑</a>
+    </footer>
+    <dialog id="zoom" aria-labelledby="dialog-title">
+      <div class="caption">
+        <span id="dialog-title" aria-live="polite"></span>
+        <button class="round" data-icon="close" aria-label="关闭"></button>
       </div>
-      <div class="screen-clips">
-        <figure>
-          <video controls playsinline muted preload="none" poster="./images/experience-vinyl.webp" width="1280" height="720" aria-label="黑胶唱机旋转演示，无声">
-            <source src="./media/vinyl.webm" type="video/webm">
-            <a href="./media/vinyl.webm">观看黑胶唱机录屏</a>
-          </video>
-          <figcaption>黑胶唱机 · 看唱片缓缓转动</figcaption>
-        </figure>
-        <figure>
-          <video controls playsinline muted preload="none" poster="./images/experience-quiet.webp" width="1280" height="720" aria-label="纯音乐呼吸光晕演示，无声">
-            <source src="./media/quiet.webm" type="video/webm">
-            <a href="./media/quiet.webm">观看纯音乐录屏</a>
-          </video>
-          <figcaption>纯音乐 · 封面居中呈现，环境光晕缓缓呼吸</figcaption>
-        </figure>
+      <div class="media"></div>
+      <div class="row">
+        <button class="round" data-icon="left" aria-label="上一张"></button>
+        <span></span>
+        <button class="round" data-icon="right" aria-label="下一张"></button>
       </div>
-      <p class="screen-disclaimer">电视界面截自模拟器，手机遥控使用浏览器演示。音源、账号与歌单均为示例，二维码指向官网。</p>
-    </div>
-  </section>
-
-  <section class="section" id="devices" aria-labelledby="devices-title">
-    <div class="container">
-      <div class="section-head" data-reveal>
-        <p class="eyebrow"><span class="eyebrow__num">05</span> MULTISCREEN</p>
-        <h2 id="devices-title">以电视为核心，也能装进手边屏幕。</h2>
-        <p>优先打磨客厅电视与遥控体验，同一份 APK 也顺带兼容平板、车机与安卓手机；日常控制电视，用手机浏览器扫码即可。</p>
-      </div>
-      <div class="device-picker" role="radiogroup" aria-label="选择设备或网页遥控">
-        <input type="radio" name="device" id="device-tv" aria-controls="view-tv" checked>
-        <label for="device-tv">电视</label>
-        <figure id="view-tv" class="device-view device-view--tv">
-          <a class="device-stage" href="./images/experience-player.webp" aria-label="放大查看电视界面">
-            <img src="./images/experience-player.webp" width="1920" height="1080" loading="lazy" alt="电视横屏播放页，封面与歌词左右排列">
-          </a>
-          <figcaption>
-            <span class="eyebrow">电视 · 16∶9</span>
-            <h3>遥控器一按，歌词上屏。</h3>
-            <p>用方向键选歌，按确定播放。想专心听歌时，切到沉浸模式，让歌词铺满屏幕。</p>
-          </figcaption>
-        </figure>
-        <input type="radio" name="device" id="device-tablet" aria-controls="view-tablet">
-        <label for="device-tablet">平板</label>
-        <figure id="view-tablet" class="device-view device-view--tablet">
-          <a class="device-stage" href="./images/devices/tablet.webp" aria-label="放大查看平板界面">
-            <img src="./images/devices/tablet.webp" width="1728" height="1080" loading="lazy" alt="平板横屏播放页，双栏显示封面和歌词，底部为触控播放条">
-          </a>
-          <figcaption>
-            <span class="eyebrow">安卓平板 · 横屏</span>
-            <h3>封面和歌词，各有空间。</h3>
-            <p>横屏时左边看封面，右边读歌词。播放、切歌和进度条都放在下方，手指轻点就能操作。</p>
-          </figcaption>
-        </figure>
-        <input type="radio" name="device" id="device-car" aria-controls="view-car">
-        <label for="device-car">车机</label>
-        <figure id="view-car" class="device-view device-view--car">
-          <a class="device-stage" href="./images/devices/car.webp" aria-label="放大查看车机界面">
-            <img src="./images/devices/car.webp" width="1920" height="600" loading="lazy" alt="车机超宽屏播放器，曲名和播放进度保持可见">
-          </a>
-          <figcaption>
-            <span class="eyebrow">安卓车机 · 超宽屏</span>
-            <h3>屏幕再宽，歌名也在眼前。</h3>
-            <p>超宽横屏为封面和歌词留出空间，播放控件横向展开。适用于允许安装 APK 的安卓车机。</p>
-          </figcaption>
-        </figure>
-        <input type="radio" name="device" id="device-phone" aria-controls="view-phone">
-        <label for="device-phone">手机</label>
-        <figure id="view-phone" class="device-view device-view--phone">
-          <a class="device-stage" href="./images/devices/phone.webp" aria-label="放大查看手机界面">
-            <img src="./images/devices/phone.webp" width="532" height="1080" loading="lazy" alt="手机竖屏播放器，顶部显示曲名，下方是歌词与触控播放条">
-          </a>
-          <figcaption>
-            <span class="eyebrow">小彩蛋 · 安卓手机竖屏</span>
-            <h3>虽然为电视而生，手机装上也能顺手听。</h3>
-            <p>同一份 APK 可直接装进安卓手机应急或尝鲜：竖屏居中排布，单手滑动浏览歌词，轻点带时间的歌词跳转播放。</p>
-          </figcaption>
-        </figure>
-        <input type="radio" name="device" id="device-remote" aria-controls="view-remote">
-        <label for="device-remote">遥控</label>
-        <figure id="view-remote" class="device-view device-view--remote">
-          <a class="device-stage" href="./images/devices/remote.webp" aria-label="放大查看遥控界面">
-            <img src="./images/devices/remote.webp" width="880" height="1620" loading="lazy" alt="手机网页遥控器，显示正在播放的曲目、下一首与队列入口">
-          </a>
-          <figcaption>
-            <span class="eyebrow">手机浏览器 · 局域网</span>
-            <h3>手机点歌，电视放歌。</h3>
-            <p>手机和电视连上同一 Wi-Fi，扫描电视上的二维码。在浏览器里搜歌、切歌或管理音源，手机无需安装应用。</p>
-          </figcaption>
-        </figure>
-      </div>
-      <p class="screen-disclaimer">安卓界面使用模拟器和演示曲目呈现，网页遥控使用演示数据。点击画面可查看大图。</p>
-    </div>
-  </section>
-
-  <section class="section" id="posters" aria-labelledby="posters-title">
-    <div class="container">
-      <div class="section-head" data-reveal>
-        <p class="eyebrow"><span class="eyebrow__num">06</span> PRISMAURA POSTERS</p>
-        <h2 id="posters-title">十张海报，十种听法。</h2>
-        <p>从客厅点歌到云端曲库，点开海报就能翻看或保存原图。</p>
-      </div>
-      <div class="poster-grid">
-        <a href="./images/posters/01.webp"><img src="./images/posters/01.webp" alt="把音乐带回客厅" width="1200" height="1600" loading="lazy"></a>
-        <a href="./images/posters/02.webp"><img src="./images/posters/02.webp" alt="每一个字，都有节奏" width="1200" height="1600" loading="lazy"></a>
-        <a href="./images/posters/03.webp"><img src="./images/posters/03.webp" alt="让电视成为一幅画" width="1200" height="1600" loading="lazy"></a>
-        <a href="./images/posters/04.webp"><img src="./images/posters/04.webp" alt="今晚，人人都是 DJ" width="1200" height="1600" loading="lazy"></a>
-        <a href="./images/posters/05.webp"><img src="./images/posters/05.webp" alt="大屏听歌，手边点歌" width="1200" height="1600" loading="lazy"></a>
-        <a href="./images/posters/06.webp"><img src="./images/posters/06.webp" alt="你的音乐，由你决定" width="1200" height="1600" loading="lazy"></a>
-        <a href="./images/posters/07.webp"><img src="./images/posters/07.webp" alt="不同平台，同一个音乐空间" width="1200" height="1600" loading="lazy"></a>
-        <a href="./images/posters/08.webp"><img src="./images/posters/08.webp" alt="下一首，交给极光电台" width="1200" height="1600" loading="lazy"></a>
-        <a href="./images/posters/09.webp"><img src="./images/posters/09.webp" alt="一首歌，更多选择" width="1200" height="1600" loading="lazy"></a>
-        <a href="./images/posters/10.webp"><img src="./images/posters/10.webp" alt="找到这首歌的歌词" width="1200" height="1600" loading="lazy"></a>
-      </div>
-    </div>
-  </section>
-
-  <dialog class="viewer" aria-labelledby="viewer-title" closedby="any">
-    <div class="viewer-bar">
-      <strong id="viewer-title" aria-live="polite"></strong>
-      <a download>保存原图</a>
-      <button type="button" aria-label="关闭大图" autofocus>×</button>
-    </div>
-    <img alt="">
-    <div class="viewer-nav">
-      <button type="button" aria-label="上一张">←</button>
-      <span></span>
-      <button type="button" aria-label="下一张">→</button>
-    </div>
-  </dialog>
-
-  <!-- Install & Open-Source Manifesto -->
-  <section class="section install-section" id="download" aria-labelledby="download-title">
-    <div class="container install-card" data-reveal>
-      <div class="install-card__head">
-        <p class="eyebrow"><span class="eyebrow__num">07</span> READY FOR YOUR LIVING ROOM</p>
-        <h2 id="download-title">选一首喜欢的歌，<br>让客厅安静下来。</h2>
-        <p>需要 Android 6.0+ 与可用的 Android System WebView。应用不内置音源或音乐内容，收藏与歌单保存在各自设备上。</p>
-      </div>
-      <div class="install-steps">
-        <div><span>STEP 01</span><b>下载安装 APK</b><small>从 GitHub Releases 获取最新 APK，可通过 U 盘或电视工具装到电视上，也支持直接安装在平板、车机或安卓手机。</small></div>
-        <div><span>STEP 02</span><b>手机扫码配源</b><small>在「设置 → 音源 → 添加」直接扫同屏二维码，粘贴你信任的插件或订阅。</small></div>
-        <div><span>STEP 03</span><b>窝进沙发开听</b><small>确定键即播，无操作自动切入氛围画框；朋友来访打开聚会点歌模式。</small></div>
-      </div>
-      <div class="install-card__actions">
-        <a class="btn btn--gold" href="https://github.com/shellvon/prismaura-tv/releases/latest">下载最新 APK <span aria-hidden="true">↗</span></a>
-        <a class="btn btn--ghost" href="https://github.com/shellvon/prismaura-tv">查看开源仓库</a>
-        <a class="btn btn--ghost" href="https://github.com/shellvon/prismaura-tv/blob/main/docs/PLUGIN_API.md">插件接入文档</a>
-      </div>
-    </div>
-  </section>
-</main>
-
-<footer class="footer">
-  <div class="container footer__inner">
-    <div class="footer__brand">
-      <img src="./images/icon.png" alt="" width="28" height="28">
-      <div>
-        <b>PrismAura 极光音乐</b>
-        <span>为客厅大屏而生的开源 Android 音乐播放器 · MIT License</span>
-      </div>
-    </div>
-    <p class="footer__note">本软件不附带任何平台插件、订阅地址或音乐内容，所有音源由用户按需自行导入。</p>
-  </div>
-</footer>
-
-<script src="./site.js"></script>
-</body>
+    </dialog>
+  </body>
 </html>

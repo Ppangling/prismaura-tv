@@ -8,7 +8,7 @@ main>* { position: absolute; }
   width: 1600px;
   height: 830px;
   color: #fff9ef;
-  background: radial-gradient(ellipse at 83% 88%,#55374380,transparent 56%),radial-gradient(ellipse at 82% 18%,#362941,transparent 59%),radial-gradient(ellipse at 48% 106%,#452a207a,transparent 50%),#0c0b10;
+  background: radial-gradient(ellipse at 83% 88%,#9f341880,transparent 56%),radial-gradient(ellipse at 82% 18%,#562218,transparent 59%),radial-gradient(ellipse at 48% 106%,#452a207a,transparent 50%),#0c0b10;
 }
 .tall {
   width: 1200px;
@@ -28,7 +28,7 @@ main>* { position: absolute; }
   background-clip: text;
   color: transparent;
 }
-.wide p { top: 501px; left: 88px; font-size: 28px; color: #dfd7d0; font-weight: 400; line-height: 1.68; }
+.wide p { top: 501px; left: 88px; font-size: 24px; color: #dfd7d0; font-weight: 400; line-height: 1.68; }
 .wide footer {
   bottom: 86px;
   left: 88px;

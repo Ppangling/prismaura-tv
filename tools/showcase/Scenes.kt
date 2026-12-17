@@ -7,7 +7,7 @@
         val records = catalog.getJSONArray("records")
         val plugin = read("plugin.js").decodeToString()
         val art = (0 until records.length()).associate { n ->
-            val name = if (n == 0) "0.webp" else "$n.png"
+            val name = "$n.webp"
             "/$name" to read(name)
         }
         val server = okhttp3.mockwebserver.MockWebServer()
@@ -16,7 +16,7 @@
                 val path = request.requestUrl?.encodedPath
                 val bytes = art[path] ?: return okhttp3.mockwebserver.MockResponse().setResponseCode(404)
                 return okhttp3.mockwebserver.MockResponse()
-                    .setHeader("Content-Type", if (path == "/0.webp") "image/webp" else "image/png")
+                    .setHeader("Content-Type", "image/webp")
                     .setBody(okio.Buffer().write(bytes))
             }
         }
@@ -41,7 +41,7 @@
                     .put("id", n.toString()).put("title", record.getString(0))
                     .put("artist", record.getString(1)).put("album", record.getString(2))
                     .put("duration", if (n == 0) 201 else 180 + n * 11)
-                    .put("artwork", base + if (n == 0) "0.webp" else "$n.png"), source.name)
+                    .put("artwork", base + "$n.webp"), source.name)
             }
             for (song in songs.reversed()) {
                 library.toggleFavorite(song)
@@ -56,14 +56,14 @@
             val activity = host.activity
             val plugins = host.plugins.state.value.plugins
             val song = songs.first()
-            val line = "细雨漫漫飘落大地"
+            val line = "我迎着光向你走去"
             val lyrics = listOf(
-                LyricLine(10_000L, "微风吹着浮云"),
+                LyricLine(10_000L, "风吹散了最后的云"),
                 LyricLine(14_000L, line, words = line.mapIndexed { i, ch ->
-                    tv.prism.lyrics.LyricWord(14000L + i * 500, ch.toString(), 14500L + i * 500)
+                    tv.prism.lyrics.LyricWord(14000L + i * 710, ch.toString(), 14710L + i * 710)
                 }),
-                LyricLine(20_000L, "淋着我"),
-                LyricLine(24_000L, "看这世界多么美丽"),
+                LyricLine(20_000L, "穿过黄昏的缝隙"),
+                LyricLine(24_000L, "再听见你的呼吸"),
             )
             var spec by mutableStateOf(canonicalSpecs[0])
             var overlay by mutableStateOf("")
@@ -150,13 +150,13 @@
                 image.recycle()
                 screen.recycle()
             }
-            suspend fun record(name: String) {
+            suspend fun record(name: String, fromMs: Long = 16_000L) {
                 val recording = instrumentation.uiAutomation.executeShellCommand(
                     "screenrecord --size 1280x720 --time-limit 7 /data/local/tmp/$name.mp4"
                 )
                 val start = SystemClock.elapsedRealtime()
                 repeat(175) {
-                    val time = 16_000L + SystemClock.elapsedRealtime() - start
+                    val time = fromMs + SystemClock.elapsedRealtime() - start
                     instrumentation.runOnMainSync {
                         clock.longValue = time
                         activity.positionMs = time
@@ -176,7 +176,9 @@
             }
             delay(3000)
             take("home", "极光电台") { page = "home" }
-            take("radio") { ActiveQueue.radio = true }
+            take("ocean") { queueIndex = 1 }
+            take("road") { queueIndex = 2 }
+            take("radio") { queueIndex = 0; ActiveQueue.radio = true }
             take("queue") { queueOpen = true }
             take("discover") {
                 queueOpen = false
@@ -196,10 +198,10 @@
             take("search") {
                 page = "search"
                 searchViewModel.setType("music")
-                searchViewModel.setTerm("微风细雨")
+                searchViewModel.setTerm("逆光而行")
                 searchViewModel.setPage(SearchResultsPage(songs = plugins.mapIndexed { i, src ->
                     Song(src.id, JSONObject(song.data.toString()).put("id", "live$i")
-                        .put("title", listOf(song.title, "微风细雨", "微风细雨 (现场版)")[i]), src.name)
+                        .put("title", listOf(song.title, "逆光而行", "逆光而行 (现场版)")[i]), src.name)
                 }))
             }
             take("player") { playerOpen = true }
@@ -227,6 +229,24 @@
             }
             for (style in listOf("immersion", "architect", "poster", "vinyl")) take(style) { overlay = style }
             record("vinyl")
+            instrumentation.runOnMainSync {
+                overlay = ""
+                activity.playing = true
+                activity.reduceMotion = false
+                activity.positionMs = 14_000L
+            }
+            delay(1500)
+            record("listen", 13_700L)
+            instrumentation.runOnMainSync {
+                clock.longValue = 14_000L
+                overlay = "immersion"
+            }
+            delay(1500)
+            record("verse", 13_700L)
+            instrumentation.runOnMainSync {
+                activity.playing = false
+                activity.reduceMotion = true
+            }
             instrumentation.setInTouchMode(true)
             take("car") { spec = canonicalSpecs[4]; overlay = ""; playerOpen = true }
             take("tablet") { spec = canonicalSpecs[1].copy(height = 640.dp) }
