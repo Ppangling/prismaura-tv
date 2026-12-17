@@ -492,7 +492,7 @@ internal fun ColumnScope.SearchResults(
                         val song = results[songIndex]
                         val rowFocus = songRequester(songIndex)
                         if (tabActive) focus.registerTrack(song, rowFocus)
-                        SearchRoom04TrackRow(
+                        SearchTrackRow(
                             song = song,
                             onClick = { onPlay(song) },
                             onMore = { onTrackMenu(song) },

@@ -87,7 +87,7 @@ import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.resolveCollectionArtworks
-import tv.prism.ui.widgets.resolveRoom04Tone
+import tv.prism.ui.widgets.resolveEditorialTone
 import tv.prism.ui.widgets.revealTopOnFocus
 import tv.prism.ui.widgets.viewportScrollFade
 
@@ -146,7 +146,7 @@ internal fun MainActivity.AlbumOrSheetDetailView(
     val compactActions = compactLayout || viewport.isCompactDetailActions
     val showDuration = songs.any { it.durationSeconds > 0 }
     val bottomPad = maxOf(22.dp, LocalMiniPlayerClearance.current)
-    val accentHue = remember(browseTitle, c) { resolveRoom04Tone(browseTitle, c) }
+    val accentHue = remember(browseTitle, c) { resolveEditorialTone(browseTitle, c) }
     val fromPlayer = browseStack.any { it.playerOpen }
 
     val resolvedOriginLabel = originLabel.ifBlank {

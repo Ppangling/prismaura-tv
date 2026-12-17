@@ -399,9 +399,9 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
             ApplyPrismDialogWindow(dimAmount = 0f, blurRadius = 10, allowBlur = true)
             val reveal by rememberPrismDialogReveal()
             val viewport = LocalPrismViewport.current
-            val layout = resolveRoom05DrawerLayout(viewport)
+            val layout = resolveDrawerLayout(viewport)
             Box(Modifier.fillMaxSize()) {
-                Room05DrawerScrim(
+                DrawerScrim(
                     reveal = reveal,
                     isBottomSheet = layout.isBottomSheet,
                     onDismiss = close,

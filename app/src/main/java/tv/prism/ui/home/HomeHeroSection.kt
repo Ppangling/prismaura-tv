@@ -304,7 +304,7 @@ internal fun HomeHeroSection(
                 },
                 contentAlignment = Alignment.TopStart,
                 contentKey = { "${it.songKey ?: "__empty__"}|${it.displayTitle}|${it.subtitle}" },
-                label = "home64 hero headline",
+                label = "home hero headline",
             ) { target ->
                 val (mainTitle, versionTag, versionNote) = remember(target.displayTitle, target.isSong) {
                     if (target.isSong) splitHeroTitleVersionTag(target.displayTitle)

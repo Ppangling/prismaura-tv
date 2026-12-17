@@ -330,7 +330,7 @@ internal fun PrismConfirmDialog(
         val reveal by rememberPrismDialogReveal()
         val deviceProfile = LocalDeviceProfile.current
         val viewport = LocalPrismViewport.current
-        val layout = resolveRoom05DrawerLayout(viewport, liftedForIme = viewport.imeOpen)
+        val layout = resolveDrawerLayout(viewport, liftedForIme = viewport.imeOpen)
         val windowFocused = LocalWindowInfo.current.isWindowFocused
         val inputMode = LocalInputModeManager.current
         val view = androidx.compose.ui.platform.LocalView.current
@@ -345,7 +345,7 @@ internal fun PrismConfirmDialog(
         }
         val scroll = rememberScrollState()
         Box(Modifier.fillMaxSize()) {
-            Room05DrawerScrim(
+            DrawerScrim(
                 reveal = reveal,
                 isBottomSheet = layout.isBottomSheet,
                 onDismiss = { currentDismiss() },
@@ -383,8 +383,8 @@ internal fun PrismConfirmDialog(
                 ) {
                     Column(
                         cardModifier
-                            .room05DrawerMotion(reveal, layout.isBottomSheet)
-                            .room05DrawerSurface(layout.shape, c)
+                            .drawerMotion(reveal, layout.isBottomSheet)
+                            .drawerSurface(layout.shape, c)
                             .then(
                                 if (layout.isBottomSheet) {
                                     Modifier.prismBottomSheetInset()
@@ -463,7 +463,7 @@ fun PrismContentDialog(
         val reveal by rememberPrismDialogReveal()
         val deviceProfile = LocalDeviceProfile.current
         val viewport = LocalPrismViewport.current
-        val layout = resolveRoom05DrawerLayout(viewport, liftedForIme = viewport.imeOpen || compactForIme)
+        val layout = resolveDrawerLayout(viewport, liftedForIme = viewport.imeOpen || compactForIme)
         val windowFocused = LocalWindowInfo.current.isWindowFocused
         val inputMode = LocalInputModeManager.current
         val view = androidx.compose.ui.platform.LocalView.current
@@ -496,7 +496,7 @@ fun PrismContentDialog(
         val dialogScroll = rememberScrollState()
         val revealSpec = rememberEdgeBringIntoViewSpec(12.dp)
         Box(Modifier.fillMaxSize()) {
-            Room05DrawerScrim(
+            DrawerScrim(
                 reveal = reveal,
                 isBottomSheet = layout.isBottomSheet,
                 onDismiss = { currentDismiss() },
@@ -552,8 +552,8 @@ fun PrismContentDialog(
                     Column(
                         cardModifier
                             .onFocusChanged { dialogHasFocus = it.hasFocus }
-                            .room05DrawerMotion(reveal, layout.isBottomSheet)
-                            .room05DrawerSurface(layout.shape, c)
+                            .drawerMotion(reveal, layout.isBottomSheet)
+                            .drawerSurface(layout.shape, c)
                             .then(
                                 if (layout.isBottomSheet) {
                                     Modifier.prismBottomSheetInset()
@@ -568,7 +568,7 @@ fun PrismContentDialog(
                         verticalArrangement = Arrangement.spacedBy(innerSpacing),
                     ) {
                         if (!imeCramped) {
-                            Room05DrawerHeader(
+                            DrawerHeader(
                                 title = title,
                                 subtitle = subtitle,
                                 onClose = onDismiss,

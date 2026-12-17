@@ -9,7 +9,7 @@ import kotlin.math.abs
  * Curated Room-04 editorial color palette for coverless records, chart posters,
  * and artist backdrops. Kept muted and tonal so typography stays legible in all themes.
  */
-internal val Room04EditorialTones: List<Color> = listOf(
+internal val EditorialTones: List<Color> = listOf(
     Color(0xFFCD765B), // Terracotta clay
     Color(0xFF5795BD), // Slate azure
     Color(0xFF837CB5), // Dusk violet
@@ -22,14 +22,14 @@ internal val Room04EditorialTones: List<Color> = listOf(
 
 /**
  * Porcelain-theme dyed-paper swatches for coverless circular artist portraits and
- * light-mode editorial accents. Each pair aligns by index with [Room04EditorialTones].
+ * light-mode editorial accents. Each pair aligns by index with [EditorialTones].
  */
 internal data class PorcelainPaperSwatch(
     val paper: Color,
     val ink: Color,
 )
 
-internal val Room04PorcelainPaperSwatches: List<PorcelainPaperSwatch> = listOf(
+internal val PorcelainPaperSwatches: List<PorcelainPaperSwatch> = listOf(
     PorcelainPaperSwatch(paper = Color(0xFFEEDBD1), ink = Color(0xFF82472F)), // 陶土
     PorcelainPaperSwatch(paper = Color(0xFFDCE8ED), ink = Color(0xFF345D73)), // 雾蓝
     PorcelainPaperSwatch(paper = Color(0xFFE5E1EE), ink = Color(0xFF594D76)), // 灰紫
@@ -40,7 +40,7 @@ internal val Room04PorcelainPaperSwatches: List<PorcelainPaperSwatch> = listOf(
     PorcelainPaperSwatch(paper = Color(0xFFEEDDDD), ink = Color(0xFF794747)), // 豆沙
 )
 
-internal val Room04MonoPorcelainPaperSwatch = PorcelainPaperSwatch(
+internal val MonoPorcelainPaperSwatch = PorcelainPaperSwatch(
     paper = Color(0xFFE6E6E8),
     ink = Color(0xFF48484D),
 )
@@ -63,20 +63,20 @@ internal fun PrismColors.isAchromaticPalette(): Boolean =
 internal fun PrismColors.isMonoPalette(): Boolean =
     !isLight && isAchromaticPalette()
 
-internal fun room04ToneIndex(seed: String, size: Int = Room04EditorialTones.size): Int =
+internal fun editorialToneIndex(seed: String, size: Int = EditorialTones.size): Int =
     ((seed.hashCode() % size) + size) % size
 
-internal fun resolveRoom04Tone(seed: String, colors: PrismColors): Color {
+internal fun resolveEditorialTone(seed: String, colors: PrismColors): Color {
     if (colors.isMonoPalette()) return Color(0xFF58585C)
-    return Room04EditorialTones[room04ToneIndex(seed, Room04EditorialTones.size)]
+    return EditorialTones[editorialToneIndex(seed, EditorialTones.size)]
 }
 
 internal fun resolveToneForTheme(tone: Color, colors: PrismColors): Color =
     if (colors.isMonoPalette()) Color(0xFF5A5A5E) else tone
 
 internal fun resolvePorcelainPaperSwatch(seed: String, colors: PrismColors): PorcelainPaperSwatch {
-    if (colors.isMonoPalette() || colors.isAchromaticPalette()) return Room04MonoPorcelainPaperSwatch
-    return Room04PorcelainPaperSwatches[room04ToneIndex(seed, Room04PorcelainPaperSwatches.size)]
+    if (colors.isMonoPalette() || colors.isAchromaticPalette()) return MonoPorcelainPaperSwatch
+    return PorcelainPaperSwatches[editorialToneIndex(seed, PorcelainPaperSwatches.size)]
 }
 
 internal fun resolvePorcelainInkForAccent(
@@ -84,10 +84,10 @@ internal fun resolvePorcelainInkForAccent(
     accent: Color,
     colors: PrismColors,
 ): Color {
-    if (colors.isMonoPalette() || colors.isAchromaticPalette()) return Room04MonoPorcelainPaperSwatch.ink
-    val idx = Room04EditorialTones.indexOf(accent)
-    if (idx in Room04PorcelainPaperSwatches.indices) {
-        return Room04PorcelainPaperSwatches[idx].ink
+    if (colors.isMonoPalette() || colors.isAchromaticPalette()) return MonoPorcelainPaperSwatch.ink
+    val idx = EditorialTones.indexOf(accent)
+    if (idx in PorcelainPaperSwatches.indices) {
+        return PorcelainPaperSwatches[idx].ink
     }
     return lerp(accent, Color(0xFF1F1A17), 0.42f)
 }
@@ -115,7 +115,7 @@ internal fun resolveArtworkMonogramPalette(
         )
     }
 
-    val tone = resolveRoom04Tone(title, colors)
+    val tone = resolveEditorialTone(title, colors)
     if (colors.isLight) {
         val top = lerp(tone, Color(0xFF1F2028), 0.06f)
         val bottom = lerp(tone, Color(0xFF1F2028), 0.18f)

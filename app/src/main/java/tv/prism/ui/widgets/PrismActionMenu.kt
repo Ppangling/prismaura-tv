@@ -101,7 +101,7 @@ internal fun PrismActionMenu(
         val tier = LocalAuraVisualTier.current
         val deviceProfile = LocalDeviceProfile.current
         val viewport = LocalPrismViewport.current
-        val layout = resolveRoom05DrawerLayout(viewport)
+        val layout = resolveDrawerLayout(viewport)
         val isPopover = !layout.isBottomSheet && replacement == null
         val view = LocalView.current
         val windowFocused = LocalWindowInfo.current.isWindowFocused
@@ -197,7 +197,7 @@ internal fun PrismActionMenu(
                 true
             } else false
         }) {
-            Room05DrawerScrim(
+            DrawerScrim(
                 reveal = reveal.value,
                 isBottomSheet = layout.isBottomSheet,
                 onDismiss = { currentBack() },
@@ -247,7 +247,7 @@ internal fun PrismActionMenu(
                             .heightIn(max = cardMaxHeight)
                     }
                     val motionModifier = if (layout.isBottomSheet) {
-                        Modifier.room05DrawerMotion(reveal.value, isBottomSheet = true)
+                        Modifier.drawerMotion(reveal.value, isBottomSheet = true)
                     } else {
                         Modifier.graphicsLayer {
                             val p = reveal.value.coerceIn(0f, 1f)
@@ -262,7 +262,7 @@ internal fun PrismActionMenu(
                         cardModifier
                             .onFocusChanged { menuHasFocus = it.hasFocus }
                             .then(motionModifier)
-                            .room05DrawerSurface(cardShape, c, tier)
+                            .drawerSurface(cardShape, c, tier)
                             .border(
                                 width = 1.dp,
                                 color = c.foreground.copy(alpha = if (c.isLight) 0.10f else 0.08f),
@@ -281,7 +281,7 @@ internal fun PrismActionMenu(
                             ),
                         verticalArrangement = Arrangement.spacedBy(if (layout.compact) 8.dp else 10.dp),
                     ) {
-                        Room05DrawerHeader(
+                        DrawerHeader(
                             title = title,
                             subtitle = subtitle,
                             onClose = { dismiss(null) },
@@ -333,7 +333,7 @@ internal fun PrismActionMenu(
                                         val prevEnabled = enabledRows.lastOrNull { it < index }
                                         val nextEnabled = enabledRows.firstOrNull { it > index }
                                         if (showSections && (index == 0 || action.section != orderedActions[index - 1].section)) {
-                                            Room05SectionLabel(
+                                            DrawerSectionLabel(
                                                 title = action.section.title,
                                                 showTopDivider = index > 0,
                                             )
@@ -361,7 +361,7 @@ internal fun PrismActionMenu(
                             }
                         }
                         if (visibleNotice.isNotBlank()) {
-                            Room05InlineNotice(notice = visibleNotice)
+                            DrawerInlineNotice(notice = visibleNotice)
                         }
                     }
                 }
@@ -405,7 +405,7 @@ private fun ActionMenuRow(
                 if (action.active) selected = true
             }
             .auraFocus(shape = rowShape, scale = 1f, ring = focusRingColor)
-            .room05OptionVisual(
+            .drawerOptionVisual(
                 focused = false,
                 selected = action.active,
                 destructive = action.destructive,

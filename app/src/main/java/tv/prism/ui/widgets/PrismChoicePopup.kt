@@ -66,7 +66,7 @@ internal fun <T> ChoicePopup(
         val reveal by rememberPrismDialogReveal()
         val profile = LocalDeviceProfile.current
         val viewport = LocalPrismViewport.current
-        val layout = resolveRoom05DrawerLayout(viewport)
+        val layout = resolveDrawerLayout(viewport)
         val isBottomSheet = layout.isBottomSheet
         val scrimColor = if (c.isLight) Color(0x5214100E) else Color(0x80050505)
         Box(Modifier.fillMaxSize()) {
@@ -169,7 +169,7 @@ internal fun <T> ChoicePopup(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(max = cardMaxHeight)
-                        .room05DrawerMotion(reveal, isBottomSheet = true)
+                        .drawerMotion(reveal, isBottomSheet = true)
                 } else {
                     Modifier
                         .width(cardWidth)
@@ -202,7 +202,7 @@ internal fun <T> ChoicePopup(
                                     }
                                 }
                                 .focusGroup()
-                                .room05DrawerSurface(shape, c)
+                                .drawerSurface(shape, c)
                                 .then(
                                     if (isBottomSheet) {
                                         Modifier.prismBottomSheetInset()
@@ -231,7 +231,7 @@ internal fun <T> ChoicePopup(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    Room05CloseButton(
+                                    DrawerCloseButton(
                                         onClick = { currentDismiss() },
                                         contentDescription = "关闭选择",
                                         modifier = Modifier.focusProperties { canFocus = false },
@@ -309,7 +309,7 @@ internal fun <T> ChoicePopup(
                                             scale = 1f,
                                             ring = if (initialTargetSettled || index == targetIndex) c.focus else Color.Transparent,
                                         )
-                                        .room05OptionVisual(
+                                        .drawerOptionVisual(
                                             focused = false,
                                             selected = chosen,
                                             cornerRadius = 10.dp,

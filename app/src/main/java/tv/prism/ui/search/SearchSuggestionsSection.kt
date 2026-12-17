@@ -437,7 +437,7 @@ internal fun ColumnScope.SearchSuggestionsSection(
                     shownSongs.forEachIndexed { index, song ->
                         val req = leftRequesters[index]
                         val downToMini = index == shownSongs.lastIndex && (twoColumnPair || rightCount == 0)
-                        SearchRoom04TrackRow(
+                        SearchTrackRow(
                             song = song,
                             onClick = {
                                 if (onPlaySong != null) onPlaySong(song)

@@ -64,19 +64,19 @@ import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.MusicCollageArtwork
 import tv.prism.ui.widgets.PhoneFillButton
 import tv.prism.ui.widgets.PrismAction
-import tv.prism.ui.widgets.Room05CloseButton
-import tv.prism.ui.widgets.Room05DrawerHeader
-import tv.prism.ui.widgets.Room05InlineNotice
+import tv.prism.ui.widgets.DrawerCloseButton
+import tv.prism.ui.widgets.DrawerHeader
+import tv.prism.ui.widgets.DrawerInlineNotice
 import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.prismBottomSheetInset
 import tv.prism.ui.widgets.prismSafeDrawingPadding
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberPrismDialogReveal
 import tv.prism.ui.widgets.resolveCollectionArtworks
-import tv.prism.ui.widgets.resolveRoom05DrawerLayout
-import tv.prism.ui.widgets.room05DrawerMotion
-import tv.prism.ui.widgets.room05DrawerSurface
-import tv.prism.ui.widgets.room05OptionVisual
+import tv.prism.ui.widgets.resolveDrawerLayout
+import tv.prism.ui.widgets.drawerMotion
+import tv.prism.ui.widgets.drawerSurface
+import tv.prism.ui.widgets.drawerOptionVisual
 import tv.prism.ui.widgets.tvClickable
 import tv.prism.ui.widgets.viewportScrollFade
 
@@ -209,7 +209,7 @@ internal fun MainActivity.PlaylistPickerPanel(
         }
     }
 
-    val layout = resolveRoom05DrawerLayout(viewport, liftedForIme = lifted)
+    val layout = resolveDrawerLayout(viewport, liftedForIme = lifted)
     val reveal by rememberPrismDialogReveal()
     val currentDismiss by rememberUpdatedState(onDismiss)
     BoxWithConstraints(
@@ -267,8 +267,8 @@ internal fun MainActivity.PlaylistPickerPanel(
             Column(
                 cardModifier
                     .focusGroup()
-                    .room05DrawerMotion(reveal, layout.isBottomSheet)
-                    .room05DrawerSurface(layout.shape, c)
+                    .drawerMotion(reveal, layout.isBottomSheet)
+                    .drawerSurface(layout.shape, c)
                     .then(
                         if (layout.isBottomSheet) {
                             Modifier.prismBottomSheetInset()
@@ -311,10 +311,10 @@ internal fun MainActivity.PlaylistPickerPanel(
                                 modifier = Modifier.weight(1f),
                             )
                         }
-                        Room05CloseButton(onClick = onDismiss, contentDescription = "关闭")
+                        DrawerCloseButton(onClick = onDismiss, contentDescription = "关闭")
                     }
                 } else {
-                    Room05DrawerHeader(
+                    DrawerHeader(
                         title = "添加到歌单",
                         subtitle = subtitle,
                         onClose = onDismiss,
@@ -449,13 +449,13 @@ internal fun MainActivity.PlaylistPickerPanel(
                                 })
                             }
                             if (lifted && notice.isNotBlank()) {
-                                Room05InlineNotice(notice = notice)
+                                DrawerInlineNotice(notice = notice)
                             }
                         }
                     }
                 }
                 if (!lifted && notice.isNotBlank()) {
-                    Room05InlineNotice(notice = notice)
+                    DrawerInlineNotice(notice = notice)
                 }
                 val compactActions = compactChrome || compactWidth
                 FlowRow(
@@ -583,7 +583,7 @@ internal fun MainActivity.RenamePlaylistPanel(
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val tvImeBottomDp = rememberTvDialogImeBottomDp(deviceProfile.isTv, editing)
     val lifted = editing || imeVisible || tvImeBottomDp > 0.dp
-    val layout = resolveRoom05DrawerLayout(viewport, liftedForIme = lifted)
+    val layout = resolveDrawerLayout(viewport, liftedForIme = lifted)
     val reveal by rememberPrismDialogReveal()
     val formScroll = rememberScrollState()
     val currentCancel by rememberUpdatedState(onCancel)
@@ -642,8 +642,8 @@ internal fun MainActivity.RenamePlaylistPanel(
             Column(
                 cardModifier
                     .focusGroup()
-                    .room05DrawerMotion(reveal, layout.isBottomSheet)
-                    .room05DrawerSurface(layout.shape, c)
+                    .drawerMotion(reveal, layout.isBottomSheet)
+                    .drawerSurface(layout.shape, c)
                     .then(
                         if (layout.isBottomSheet) {
                             Modifier.prismBottomSheetInset()
@@ -694,7 +694,7 @@ internal fun MainActivity.RenamePlaylistPanel(
                                 }
                             }
                         } else {
-                            Room05DrawerHeader(
+                            DrawerHeader(
                                 title = "重命名歌单",
                                 subtitle = currentName,
                                 onClose = onCancel,
@@ -735,7 +735,7 @@ internal fun MainActivity.RenamePlaylistPanel(
                             })
                         }
                         if (notice.isNotBlank()) {
-                            Room05InlineNotice(notice = notice)
+                            DrawerInlineNotice(notice = notice)
                         }
                     }
                 }
@@ -781,7 +781,7 @@ private fun PlaylistPickRow(
             .heightIn(min = if (compact) 46.dp else 54.dp)
             .keepFocusVisible()
             .onFocusChanged { focused = it.isFocused }
-            .room05OptionVisual(
+            .drawerOptionVisual(
                 focused = focused,
                 selected = checked,
                 cornerRadius = 10.dp,

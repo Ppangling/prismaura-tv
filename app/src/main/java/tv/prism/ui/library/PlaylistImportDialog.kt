@@ -50,17 +50,17 @@ import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.PlatformIcon
 import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismDialog
-import tv.prism.ui.widgets.Room05DrawerHeader
-import tv.prism.ui.widgets.Room05DrawerScrim
+import tv.prism.ui.widgets.DrawerHeader
+import tv.prism.ui.widgets.DrawerScrim
 import tv.prism.ui.widgets.keepFocusVisible
 import tv.prism.ui.widgets.prismBottomSheetInset
 import tv.prism.ui.widgets.prismSafeDrawingPadding
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberPrismDialogReveal
-import tv.prism.ui.widgets.resolveRoom05DrawerLayout
-import tv.prism.ui.widgets.room05DrawerMotion
-import tv.prism.ui.widgets.room05DrawerSurface
-import tv.prism.ui.widgets.room05OptionVisual
+import tv.prism.ui.widgets.resolveDrawerLayout
+import tv.prism.ui.widgets.drawerMotion
+import tv.prism.ui.widgets.drawerSurface
+import tv.prism.ui.widgets.drawerOptionVisual
 import tv.prism.ui.widgets.tvClickable
 import tv.prism.ui.widgets.viewportScrollFade
 
@@ -131,7 +131,7 @@ internal fun MainActivity.PlaylistImportDialog(
         val dialogWindowFocused = dialogWindowInfo.isWindowFocused
         val dialogProfile = LocalDeviceProfile.current
         val viewport = LocalPrismViewport.current
-        val layout = resolveRoom05DrawerLayout(viewport, liftedForIme = !picker && (urlEditing || nameEditing || viewport.imeOpen))
+        val layout = resolveDrawerLayout(viewport, liftedForIme = !picker && (urlEditing || nameEditing || viewport.imeOpen))
         val dialogView = LocalView.current
         val dialogInputMode = LocalInputModeManager.current
         val dialogScope = rememberCoroutineScope()
@@ -180,7 +180,7 @@ internal fun MainActivity.PlaylistImportDialog(
         val showPhoneFill = !dialogProfile.isHandset
 
         Box(Modifier.fillMaxSize()) {
-            Room05DrawerScrim(
+            DrawerScrim(
                 reveal = reveal,
                 isBottomSheet = layout.isBottomSheet,
                 onDismiss = { currentBack() },
@@ -222,8 +222,8 @@ internal fun MainActivity.PlaylistImportDialog(
                     Column(
                         cardModifier
                             .focusGroup()
-                            .room05DrawerMotion(reveal, layout.isBottomSheet)
-                            .room05DrawerSurface(layout.shape, c)
+                            .drawerMotion(reveal, layout.isBottomSheet)
+                            .drawerSurface(layout.shape, c)
                             .then(
                                 if (layout.isBottomSheet) {
                                     Modifier.prismBottomSheetInset()
@@ -246,7 +246,7 @@ internal fun MainActivity.PlaylistImportDialog(
                             ),
                         verticalArrangement = Arrangement.spacedBy(if (compactDialog) 9.dp else 13.dp),
                     ) {
-                        Room05DrawerHeader(
+                        DrawerHeader(
                             title = "导入歌单或单曲",
                             subtitle = if (picker) {
                                 "选中的音源会记住，手机导入也沿用"
@@ -582,7 +582,7 @@ private fun ImportDoorRow(
             .focusRequester(focus)
             .keepFocusVisible()
             .onFocusChanged { focused = it.isFocused }
-            .room05OptionVisual(focused = focused, cornerRadius = 10.dp)
+            .drawerOptionVisual(focused = focused, cornerRadius = 10.dp)
             .clip(rowShape)
             .semantics { contentDescription = if (picker) "返回导入" else "选择导入音源" }
             .tvClickable(onOpen, role = Role.Button)
@@ -655,7 +655,7 @@ private fun ImportPhoneFillRow(
             .heightIn(min = if (compact) 44.dp else 48.dp)
             .keepFocusVisible()
             .onFocusChanged { focused = it.isFocused }
-            .room05OptionVisual(focused = focused, cornerRadius = 10.dp)
+            .drawerOptionVisual(focused = focused, cornerRadius = 10.dp)
             .clip(rowShape)
             .semantics { contentDescription = "手机代填歌单链接" }
             .tvClickable(onClick, role = Role.Button)
@@ -702,7 +702,7 @@ private fun ImportOptionRow(
                 focused = it.isFocused
                 if (it.isFocused) onFocus()
             }
-            .room05OptionVisual(
+            .drawerOptionVisual(
                 focused = focused,
                 selected = selected,
                 cornerRadius = 10.dp,

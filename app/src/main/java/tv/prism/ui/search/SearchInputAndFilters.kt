@@ -89,7 +89,7 @@ import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismDialog
 import tv.prism.ui.widgets.PrismInteractiveSurface
 import tv.prism.ui.widgets.RestoreFocusAfterDialog
-import tv.prism.ui.widgets.Room05DrawerScrim
+import tv.prism.ui.widgets.DrawerScrim
 import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.focusAnchor
 import tv.prism.ui.widgets.keepFocusVisible
@@ -98,10 +98,10 @@ import tv.prism.ui.widgets.prismSafeDrawingPadding
 import tv.prism.ui.widgets.rememberEdgeBringIntoViewSpec
 import tv.prism.ui.widgets.rememberPrismDialogReveal
 import tv.prism.ui.widgets.requestIfAttached
-import tv.prism.ui.widgets.resolveRoom05DrawerLayout
-import tv.prism.ui.widgets.room05DrawerMotion
-import tv.prism.ui.widgets.room05DrawerSurface
-import tv.prism.ui.widgets.room05OptionVisual
+import tv.prism.ui.widgets.resolveDrawerLayout
+import tv.prism.ui.widgets.drawerMotion
+import tv.prism.ui.widgets.drawerSurface
+import tv.prism.ui.widgets.drawerOptionVisual
 import tv.prism.ui.widgets.viewportScrollFade
 
 private enum class PhoneFillReturnTarget {
@@ -716,9 +716,9 @@ internal fun SearchSourceScopeDialog(
         val reveal by rememberPrismDialogReveal()
         val profile = LocalDeviceProfile.current
         val viewport = LocalPrismViewport.current
-        val layout = resolveRoom05DrawerLayout(viewport, liftedForIme = filterOpen && (filterEditing || viewport.imeOpen))
+        val layout = resolveDrawerLayout(viewport, liftedForIme = filterOpen && (filterEditing || viewport.imeOpen))
         Box(Modifier.fillMaxSize()) {
-            Room05DrawerScrim(
+            DrawerScrim(
                 reveal = reveal,
                 isBottomSheet = layout.isBottomSheet,
                 onDismiss = { currentDismiss() },
@@ -790,13 +790,13 @@ internal fun SearchSourceScopeDialog(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(max = sheetMaxHeight)
-                        .room05DrawerMotion(reveal, isBottomSheet = true)
+                        .drawerMotion(reveal, isBottomSheet = true)
                 } else {
                     Modifier
                         .padding(horizontal = layout.outerHorizontalMargin, vertical = layout.outerVerticalMargin)
                         .width(sheetWidth)
                         .heightIn(max = sheetMaxHeight)
-                        .room05DrawerMotion(reveal, isBottomSheet = false)
+                        .drawerMotion(reveal, isBottomSheet = false)
                 }
                 val scrollState = rememberScrollState()
                 val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
@@ -823,7 +823,7 @@ internal fun SearchSourceScopeDialog(
                                 false
                             }
                             .focusGroup()
-                            .room05DrawerSurface(layout.shape, c)
+                            .drawerSurface(layout.shape, c)
                             .then(
                                 if (layout.isBottomSheet) {
                                     Modifier.prismBottomSheetInset()
@@ -1022,7 +1022,7 @@ internal fun SearchSourceScopeDialog(
                                             left = if (showSearchToggle) findFocus else FocusRequester.Cancel
                                         }
                                         .auraFocus(shape = topShape, scale = 1f, ring = c.focus)
-                                        .room05OptionVisual(
+                                        .drawerOptionVisual(
                                             focused = false,
                                             selected = topTerm.isEmpty() && allChecked,
                                             cornerRadius = 10.dp,
@@ -1096,7 +1096,7 @@ internal fun SearchSourceScopeDialog(
                                                 left = if (showSearchToggle) findFocus else FocusRequester.Cancel
                                             }
                                             .auraFocus(shape = topShape, scale = 1f, ring = c.focus)
-                                            .room05OptionVisual(
+                                            .drawerOptionVisual(
                                                 focused = false,
                                                 selected = checked,
                                                 cornerRadius = 10.dp,

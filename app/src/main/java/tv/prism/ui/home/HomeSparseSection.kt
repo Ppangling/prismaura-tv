@@ -480,7 +480,7 @@ private fun HomeRouteEntryRow(
     when (entry) {
         is HomeSparseEntry.PlaylistEntry -> {
             val subtitle = "${entry.playlist.songs.size} 首 · 我的歌单"
-            HomeRouteButton64(
+            HomeRouteButton(
                 title = entry.playlist.name,
                 subtitle = subtitle,
                 active = false,
@@ -499,7 +499,7 @@ private fun HomeRouteEntryRow(
         }
 
         is HomeSparseEntry.FavoritesEntry -> {
-            HomeRouteButton64(
+            HomeRouteButton(
                 title = "收藏歌曲",
                 subtitle = "${entry.count} 首",
                 active = false,
@@ -524,7 +524,7 @@ private fun HomeRouteEntryRow(
 
         is HomeSparseEntry.SongEntry -> {
             val isCurrent = currentSongKey == entry.song.key
-            HomeRouteButton64(
+            HomeRouteButton(
                 title = entry.song.title,
                 subtitle = entry.song.artist.ifBlank { entry.song.sourceLabel.ifBlank { "未知歌手" } },
                 active = isCurrent,
@@ -533,7 +533,7 @@ private fun HomeRouteEntryRow(
                 onLongPress = { onOpenTrackMenu(entry.song, entry.shelfId, requester) },
                 modifier = modifier,
             ) {
-                RoomSquareCover(
+                HomeSquareCover(
                     title = entry.song.title,
                     artwork = entry.song.artwork,
                     radius = 6.dp,
@@ -544,7 +544,7 @@ private fun HomeRouteEntryRow(
         }
 
         is HomeSparseEntry.ArtistEntry -> {
-            HomeRouteButton64(
+            HomeRouteButton(
                 title = if (entry.canOpenArtist) "查看歌手作品" else "搜索歌手作品",
                 subtitle = entry.artistName,
                 active = false,
@@ -567,7 +567,7 @@ private fun HomeRouteEntryRow(
                 entry.loading -> entry.status.ifBlank { "准备中…" }
                 else -> "根据听歌记录续播"
             }
-            HomeRouteButton64(
+            HomeRouteButton(
                 title = "极光电台",
                 subtitle = subtitle,
                 active = entry.active,
@@ -594,7 +594,7 @@ private fun HomeRouteEntryRow(
         }
 
         HomeSparseEntry.ImportPlaylistEntry -> {
-            HomeRouteButton64(
+            HomeRouteButton(
                 title = "导入歌单",
                 subtitle = "从已有歌单开始",
                 active = false,
@@ -612,7 +612,7 @@ private fun HomeRouteEntryRow(
         }
 
         HomeSparseEntry.CloudAccountEntry -> {
-            HomeRouteButton64(
+            HomeRouteButton(
                 title = "云端账号",
                 subtitle = "登录后查看云端音乐",
                 active = false,
@@ -630,7 +630,7 @@ private fun HomeRouteEntryRow(
         }
 
         HomeSparseEntry.DiscoverEntry -> {
-            HomeRouteButton64(
+            HomeRouteButton(
                 title = "发现音乐",
                 subtitle = "榜单与精选歌单",
                 active = false,
@@ -654,7 +654,7 @@ private fun HomeRouteEntryRow(
  * `[60dp badge]  <Title / Subtitle>  ›` with `c.focus` outline & subtle `c.lift` wash on focus.
  */
 @Composable
-private fun HomeRouteButton64(
+private fun HomeRouteButton(
     title: String,
     subtitle: String,
     active: Boolean,
@@ -777,7 +777,7 @@ private fun PlaylistRouteBadge(
                     .clip(shape),
                 contentAlignment = Alignment.Center,
             ) {
-                RoomSquareCover(
+                HomeSquareCover(
                     title = playlistName,
                     artwork = art.url,
                     radius = 6.dp,

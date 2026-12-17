@@ -39,12 +39,12 @@ import tv.prism.ui.ShellvonEasterEggDetailView
 import tv.prism.ui.isShellvonEntity
 import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.widgets.ApplyPrismDialogWindow
-import tv.prism.ui.widgets.Room05DrawerScrim
+import tv.prism.ui.widgets.DrawerScrim
 import tv.prism.ui.widgets.prismSafeDrawingPadding
 import tv.prism.ui.widgets.rememberPrismDialogReveal
 import tv.prism.ui.widgets.requestAfterScroll
 import tv.prism.ui.widgets.requestIfAttached
-import tv.prism.ui.widgets.resolveRoom05DrawerLayout
+import tv.prism.ui.widgets.resolveDrawerLayout
 import tv.prism.ui.widgets.uniqueComposeKeys
 
 private val ARTIST_SPLIT_REGEX = Regex("""[/、,，&]|(?:\s+feat\.?\s+)|(?:\s+ft\.?\s+)""", RegexOption.IGNORE_CASE)
@@ -427,9 +427,9 @@ internal fun MainActivity.BrowseSubjectDetailView(
             ApplyPrismDialogWindow(dimAmount = 0f, blurRadius = 10, allowBlur = true)
             val reveal by rememberPrismDialogReveal()
             val viewport = LocalPrismViewport.current
-            val layout = resolveRoom05DrawerLayout(viewport)
+            val layout = resolveDrawerLayout(viewport)
             Box(Modifier.fillMaxSize()) {
-                Room05DrawerScrim(
+                DrawerScrim(
                     reveal = reveal,
                     isBottomSheet = layout.isBottomSheet,
                     onDismiss = close,

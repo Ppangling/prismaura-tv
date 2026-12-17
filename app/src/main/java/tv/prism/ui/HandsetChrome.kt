@@ -471,7 +471,7 @@ internal fun HandsetBottomNavBar(
 }
 
 @Composable
-internal fun RoomTopNavTab(
+internal fun ShellTopNavTab(
     label: String,
     selected: Boolean,
     @Suppress("UNUSED_PARAMETER") previewed: Boolean,
@@ -539,7 +539,7 @@ internal fun RoomTopNavTab(
 }
 
 @Composable
-internal fun RoomTopIconButton(
+internal fun ShellTopIconButton(
     icon: String,
     description: String,
     onClick: () -> Unit,
@@ -564,7 +564,7 @@ internal fun RoomTopIconButton(
 }
 
 @Composable
-internal fun RoomTopRemoteButton(
+internal fun ShellTopRemoteButton(
     icon: String,
     label: String,
     showLabel: Boolean,
@@ -620,7 +620,7 @@ internal fun RoomTopRemoteButton(
  *   enlarged touch targets.
  */
 @Composable
-internal fun MainActivity.RoomMiniPlayerBar(
+internal fun MainActivity.ShellMiniPlayerBar(
     song: Song?,
     playing: Boolean,
     statusText: String,
@@ -897,7 +897,7 @@ internal fun MainActivity.RoomMiniPlayerBar(
             }
 
             if (showFullTransport) {
-                RoomMiniControlButton(
+                ShellMiniControlButton(
                     icon = "prev",
                     description = "上一首",
                     size = controlSize,
@@ -914,7 +914,7 @@ internal fun MainActivity.RoomMiniPlayerBar(
                 )
             }
 
-            RoomMiniControlButton(
+            ShellMiniControlButton(
                 icon = if (playing) "pause" else "play",
                 description = if (playing) "暂停" else "播放",
                 size = controlSize,
@@ -935,7 +935,7 @@ internal fun MainActivity.RoomMiniPlayerBar(
             )
 
             if (showFullTransport || showNextOnly) {
-                RoomMiniControlButton(
+                ShellMiniControlButton(
                     icon = "next",
                     description = "下一首",
                     size = controlSize,
@@ -953,7 +953,7 @@ internal fun MainActivity.RoomMiniPlayerBar(
             }
 
             if (showQueue) {
-                RoomMiniControlButton(
+                ShellMiniControlButton(
                     icon = "queue",
                     description = "播放队列",
                     size = controlSize,
@@ -974,7 +974,7 @@ internal fun MainActivity.RoomMiniPlayerBar(
 }
 
 @Composable
-private fun RoomMiniControlButton(
+private fun ShellMiniControlButton(
     icon: String,
     description: String,
     size: Dp,

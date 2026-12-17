@@ -65,7 +65,7 @@ import tv.prism.ui.PrismViewport
  * - Portrait compact handset: bottom-edge sheet with top rounded corners.
  */
 @Immutable
-internal data class Room05DrawerLayout(
+internal data class DrawerLayoutSpec(
     val isBottomSheet: Boolean,
     val compact: Boolean,
     val alignment: Alignment,
@@ -76,14 +76,14 @@ internal data class Room05DrawerLayout(
     val innerVerticalPad: Dp,
 )
 
-internal fun resolveRoom05DrawerLayout(
+internal fun resolveDrawerLayout(
     viewport: PrismViewport,
     liftedForIme: Boolean = false,
-): Room05DrawerLayout {
+): DrawerLayoutSpec {
     val isBottomSheet = viewport.isCompactWidth && viewport.isPortrait
     val compact = viewport.isCompactWidth || viewport.isShortHeight
     return if (isBottomSheet) {
-        Room05DrawerLayout(
+        DrawerLayoutSpec(
             isBottomSheet = true,
             compact = true,
             alignment = Alignment.BottomCenter,
@@ -94,7 +94,7 @@ internal fun resolveRoom05DrawerLayout(
             innerVerticalPad = 16.dp,
         )
     } else {
-        Room05DrawerLayout(
+        DrawerLayoutSpec(
             isBottomSheet = false,
             compact = compact,
             alignment = if (liftedForIme) Alignment.TopEnd else Alignment.CenterEnd,
@@ -112,7 +112,7 @@ internal fun resolveRoom05DrawerLayout(
  * lighter over the open stage on the far side, gently deepening toward the docked drawer edge.
  */
 @Composable
-internal fun Room05DrawerScrim(
+internal fun DrawerScrim(
     reveal: Float,
     isBottomSheet: Boolean,
     onDismiss: () -> Unit,
@@ -156,7 +156,7 @@ internal fun Room05DrawerScrim(
 }
 
 /** Smooth edge-entry motion: glides in from right on landscape/TV, rises from bottom on portrait phone. */
-internal fun Modifier.room05DrawerMotion(progress: Float, isBottomSheet: Boolean): Modifier = graphicsLayer {
+internal fun Modifier.drawerMotion(progress: Float, isBottomSheet: Boolean): Modifier = graphicsLayer {
     val p = progress.coerceIn(0f, 1f)
     alpha = p
     if (isBottomSheet) {
@@ -174,7 +174,7 @@ internal fun Modifier.room05DrawerMotion(progress: Float, isBottomSheet: Boolean
  * Absorbs pointer taps so tapping blank interior space never dismisses the drawer.
  */
 @Composable
-internal fun Modifier.room05DrawerSurface(
+internal fun Modifier.drawerSurface(
     shape: RoundedCornerShape,
     c: PrismColors = LocalPrismColors.current,
     tier: AuraVisualTier = LocalAuraVisualTier.current,
@@ -266,7 +266,7 @@ internal fun Modifier.room05DrawerSurface(
  * soft focus wash + crisp outer circular focus ring on remote/keyboard focus.
  */
 @Composable
-internal fun Room05CloseButton(
+internal fun DrawerCloseButton(
     onClick: () -> Unit,
     contentDescription: String = "关闭",
     modifier: Modifier = Modifier,
@@ -344,7 +344,7 @@ internal fun Room05CloseButton(
  * with zero heavy divider lines.
  */
 @Composable
-internal fun Room05DrawerHeader(
+internal fun DrawerHeader(
     title: String,
     subtitle: String = "",
     onClose: () -> Unit,
@@ -389,7 +389,7 @@ internal fun Room05DrawerHeader(
                     )
                 }
             }
-            Room05CloseButton(
+            DrawerCloseButton(
                 onClick = onClose,
                 contentDescription = closeContentDescription,
                 modifier = closeModifier,
@@ -421,7 +421,7 @@ internal fun Room05DrawerHeader(
  * while press ripples remain clipped to the inner tile.
  */
 @Composable
-internal fun Modifier.room05OptionVisual(
+internal fun Modifier.drawerOptionVisual(
     focused: Boolean,
     selected: Boolean = false,
     destructive: Boolean = false,
@@ -453,7 +453,7 @@ internal fun Modifier.room05OptionVisual(
         animateFloatAsState(
             washTarget,
             tween(if (activeFocus) 0 else 90, easing = FastOutSlowInEasing),
-            label = "room05 opt wash",
+            label = "drawer option wash",
         ).value
     } else {
         washTarget
@@ -549,7 +549,7 @@ internal fun Modifier.room05OptionVisual(
 
 /** Room-05 section separator + quiet label inside grouped drawers. */
 @Composable
-internal fun Room05SectionLabel(
+internal fun DrawerSectionLabel(
     title: String,
     showTopDivider: Boolean,
     modifier: Modifier = Modifier,
@@ -592,7 +592,7 @@ internal fun Room05SectionLabel(
  * (e.g., "已收藏", "已添加到「山野公路」"). Takes zero space when blank.
  */
 @Composable
-internal fun Room05InlineNotice(
+internal fun DrawerInlineNotice(
     notice: String,
     modifier: Modifier = Modifier,
     isError: Boolean = false,

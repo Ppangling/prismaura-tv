@@ -61,7 +61,7 @@ import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.isMonoPalette
 import tv.prism.ui.widgets.isValidArtworkUrl
 import tv.prism.ui.widgets.rememberCoverArtworkSource
-import tv.prism.ui.widgets.resolveRoom04Tone
+import tv.prism.ui.widgets.resolveEditorialTone
 
 internal val LocalHomeArtworkFailed = compositionLocalOf { false }
 
@@ -228,7 +228,7 @@ internal fun HomeShellBackdropHost(
         Crossfade(
             targetState = targetState,
             animationSpec = tween(durationMillis = crossfadeDuration, easing = FastOutSlowInEasing),
-            label = "home64 backdrop crossfade",
+            label = "home backdrop crossfade",
             modifier = Modifier.fillMaxSize(),
         ) { target ->
             if (target.useRecordFallback) {
@@ -286,7 +286,7 @@ private fun HomeEditorialPhotoBackdrop(
     var decodedSize by remember(trimmedArtwork) { mutableStateOf<Pair<Int, Int>?>(null) }
 
     val fallbackTone = remember(songKey, title, c) {
-        resolveRoom04Tone(title, c)
+        resolveEditorialTone(title, c)
     }
     val calibratedAmbient = remember(analysis.ambientColor, fallbackTone, c.isLight) {
         calibrateHomeAmbienceColor(analysis.ambientColor ?: fallbackTone, c.isLight)
@@ -297,7 +297,7 @@ private fun HomeEditorialPhotoBackdrop(
             durationMillis = if (reduceMotion || lite) 0 else 520,
             easing = FastOutSlowInEasing,
         ),
-        label = "home64 ambient fog",
+        label = "home ambient fog",
     )
 
     // Off-main-thread 64x64 pixel inspection (top printed banner, white margins, ambient swatch).
@@ -337,7 +337,7 @@ private fun HomeEditorialPhotoBackdrop(
         val targetPx = if (lite) 720 else 960
         ImageRequest.Builder(context)
             .data(source.url)
-            .memoryCacheKey("${source.cacheIdentityUrl}#hero64_$targetPx")
+            .memoryCacheKey("${source.cacheIdentityUrl}#home_hero_$targetPx")
             .apply {
                 source.placeholderCacheKey?.let { placeholderMemoryCacheKey(it) }
                 size(targetPx)

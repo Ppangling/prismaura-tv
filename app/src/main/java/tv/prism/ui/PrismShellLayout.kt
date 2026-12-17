@@ -86,7 +86,7 @@ import tv.prism.ui.widgets.requestIfAttached
 
 private const val ROOM_NAV_PREVIEW_QUIET_MS = 150L
 
-private val RoomNavLabels = mapOf(
+private val ShellNavLabels = mapOf(
     "home" to "首页",
     "search" to "搜索",
     "library" to "我的",
@@ -230,7 +230,7 @@ internal fun MainActivity.PrismShellLayout(
                                 )
                                 Spacer(Modifier.height(if (shortShell) 2.dp else 12.dp))
                             } else {
-                                RoomTopNavBar(
+                                ShellTopNavBar(
                                     shellFocus = shellFocus,
                                     overlays = overlays,
                                     libraryActiveFeed = libraryActiveFeed,
@@ -273,7 +273,7 @@ internal fun MainActivity.PrismShellLayout(
                             }
                         }
                         if (!isBottomDock && showMiniBar) {
-                            RoomMiniPlayerBar(
+                            ShellMiniPlayerBar(
                                 song = queue.getOrNull(queueIndex),
                                 playing = shellPlaying,
                                 statusText = miniStatusText,
@@ -362,7 +362,7 @@ internal fun MainActivity.PrismShellLayout(
     }
 }
 
-private class RoomNavPreviewController {
+private class ShellNavPreviewController {
     var navBarFocused: Boolean = false
     var pendingTab: String? = null
     var previewJob: Job? = null
@@ -382,7 +382,7 @@ private class RoomNavPreviewController {
  *   `播放或暂停` / `下一首`), `手机遥控` / `聚会点歌`, and wide-screen clock.
  */
 @Composable
-private fun MainActivity.RoomTopNavBar(
+private fun MainActivity.ShellTopNavBar(
     shellFocus: PrismShellFocusState,
     overlays: PrismOverlayState,
     libraryActiveFeed: AccountFeedRoute?,
@@ -404,7 +404,7 @@ private fun MainActivity.RoomTopNavBar(
     val deviceProfile = LocalDeviceProfile.current
     val inputMode = LocalInputModeManager.current
     val navScope = rememberCoroutineScope()
-    val controller = remember { RoomNavPreviewController() }
+    val controller = remember { ShellNavPreviewController() }
     val tabScrollState = rememberScrollState()
 
     val showBrand = viewport.windowWidth >= 680.dp
@@ -668,8 +668,8 @@ private fun MainActivity.RoomTopNavBar(
             shellFocus.navTabs.forEach { (tab, requester) ->
                 val isSelected = page == tab
                 val isPreviewed = activeTab == tab
-                RoomTopNavTab(
-                    label = RoomNavLabels[tab] ?: tab,
+                ShellTopNavTab(
+                    label = ShellNavLabels[tab] ?: tab,
                     selected = isSelected,
                     previewed = isPreviewed,
                     compact = compactNav,
@@ -696,7 +696,7 @@ private fun MainActivity.RoomTopNavBar(
             ) {
                 if (showShortTransport) {
                     val downAnchor = entryFocus(page)?.takeIf { it.attached }?.requester
-                    RoomTopIconButton(
+                    ShellTopIconButton(
                         icon = "album",
                         description = "打开播放页",
                         onClick = {
@@ -712,7 +712,7 @@ private fun MainActivity.RoomTopNavBar(
                             }
                             .focusProperties { if (downAnchor != null) down = downAnchor },
                     )
-                    RoomTopIconButton(
+                    ShellTopIconButton(
                         icon = if (shellPlaying) "pause" else "play",
                         description = if (shellPlaying) "暂停" else "播放",
                         onClick = { togglePlayback() },
@@ -724,7 +724,7 @@ private fun MainActivity.RoomTopNavBar(
                             }
                             .focusProperties { if (downAnchor != null) down = downAnchor },
                     )
-                    RoomTopIconButton(
+                    ShellTopIconButton(
                         icon = "next",
                         description = "下一首",
                         onClick = { step(1) },
@@ -739,7 +739,7 @@ private fun MainActivity.RoomTopNavBar(
                 }
                 if (showRemotePill) {
                     val remoteLabel = if (partyMode) "聚会点歌" else "手机遥控"
-                    RoomTopRemoteButton(
+                    ShellTopRemoteButton(
                         icon = if (partyMode) "party" else "remote",
                         label = remoteLabel,
                         showLabel = showRemoteLabel,

@@ -786,7 +786,7 @@ private fun formatTrackDuration(seconds: Int): String {
  * - On touch/hover, displays the trailing `⋯` trigger button when [onMore] is provided.
  */
 @Composable
-internal fun SearchRoom04TrackRow(
+internal fun SearchTrackRow(
     song: Song,
     onClick: () -> Unit,
     onMore: (() -> Unit)? = null,

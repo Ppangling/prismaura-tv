@@ -26,7 +26,7 @@ internal fun resolveSongVinylTone(
     songKey: String?,
     title: String,
     colors: PrismColors,
-): Color = resolveRoom04Tone(songKey?.takeIf { it.isNotBlank() } ?: title, colors)
+): Color = resolveEditorialTone(songKey?.takeIf { it.isNotBlank() } ?: title, colors)
 
 @Composable
 internal fun SongVinylDisc(

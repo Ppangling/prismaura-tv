@@ -116,7 +116,7 @@ import tv.prism.ui.widgets.PrismAction
 import tv.prism.ui.widgets.PrismInteractiveSurface
 import tv.prism.ui.widgets.PrismSkeletonLine
 import tv.prism.ui.widgets.RestoreFocusAfterDialog
-import tv.prism.ui.widgets.Room04EditorialTones
+import tv.prism.ui.widgets.EditorialTones
 import tv.prism.ui.widgets.auraFocus
 import tv.prism.ui.widgets.coverRequest
 import tv.prism.ui.widgets.focusAnchor
@@ -486,8 +486,8 @@ internal fun PrismChartCard(
         }
     }
     val toneColor = remember(rankNumber, cleanTitle) {
-        val idx = ((rankNumber - 1) % Room04EditorialTones.size + Room04EditorialTones.size) % Room04EditorialTones.size
-        Room04EditorialTones[idx]
+        val idx = ((rankNumber - 1) % EditorialTones.size + EditorialTones.size) % EditorialTones.size
+        EditorialTones[idx]
     }
     val rankLabel = remember(rankNumber) { "%02d".format(rankNumber.coerceAtLeast(1)) }
     val cardHeight = when {
@@ -722,7 +722,7 @@ internal fun ColumnScope.ChartDetailView(
             DiscoverChartPoster(
                 rankLabel = "01",
                 artwork = chartArtwork,
-                toneColor = Room04EditorialTones[0],
+                toneColor = EditorialTones[0],
                 pureMode = !compact,
                 modifier = Modifier
                     .width(if (compact) 114.dp else 160.dp)

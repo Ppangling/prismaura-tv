@@ -515,7 +515,7 @@ private fun HomeShelfItemCard(
             onLongPress = { onOpenTrackMenu(song, shelf.id, cardFocus) },
             modifier = modifier,
         ) {
-            RoomSquareCover(
+            HomeSquareCover(
                 title = song.title,
                 artwork = song.artwork,
                 sampleSize = if (compact) 180 else 280,
@@ -630,7 +630,7 @@ internal fun HomeShelfGridCard(
  * serif monogram ONLY when missing/failed (never 3-stage flash), and `1.dp` inset `c.rim` border.
  */
 @Composable
-internal fun RoomSquareCover(
+internal fun HomeSquareCover(
     title: String,
     artwork: String,
     modifier: Modifier = Modifier,
