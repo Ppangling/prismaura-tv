@@ -95,7 +95,6 @@ export var preferencesState = {
   lastSentHue: null as number | null,
   pendingHue: null as number | null,
   pendingHueAt: 0,
-  settingsGroupStates: {} as Record<string, boolean>
 };
 
 export var sheetsState = {
@@ -130,7 +129,6 @@ export var backupState = {
   restoreLocalError: ""
 };
 
-try { preferencesState.settingsGroupStates = JSON.parse(sessionStorage.getItem("prism-settings-groups") || "{}") || {}; } catch (e) {}
 
 try { if (typeof history !== "undefined" && history && "scrollRestoration" in history) history.scrollRestoration = "manual"; } catch (e) {}
 var PARTY_GUEST_MAX = 12;

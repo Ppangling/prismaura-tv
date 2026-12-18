@@ -97,19 +97,6 @@ export function bindPreferencesEvents() {
   $("panel-settings").addEventListener("change", handlePreferenceChange);
   $("playback-actions").addEventListener("change", handlePreferenceChange);
   $("panel-sources").addEventListener("change", handlePreferenceChange);
-  document.querySelectorAll<HTMLDetailsElement>("details.settings-fold[data-settings-group]").forEach(function(node){
-    var gid = node.getAttribute("data-settings-group");
-    if (gid && Object.prototype.hasOwnProperty.call(preferencesState.settingsGroupStates, gid)){
-      node.open = !!preferencesState.settingsGroupStates[gid];
-    }
-  });
-  $("panel-settings").addEventListener("toggle", function(event){
-    var target = event.target as HTMLDetailsElement;
-    var gid = target && target.getAttribute ? target.getAttribute("data-settings-group") : null;
-    if (!gid) return;
-    preferencesState.settingsGroupStates[gid] = !!target.open;
-    try { sessionStorage.setItem("prism-settings-groups", JSON.stringify(preferencesState.settingsGroupStates)); } catch (e) {}
-  }, true);
   $("panel-settings").addEventListener("click", function(event){
     var target = event.target as Element;
     var lyricSearchBtn = target.closest<HTMLButtonElement>("#lyric-search-btn");

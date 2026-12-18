@@ -40,10 +40,27 @@ export function renderSearchResults(s: RemoteSnapshot){
   var party = !!s.partyMode;
   var music = party || s.searchType === "music";
   var songs = music ? s.searchResults || [] : [];
+  var needsSource = !party && !(s.sources || []).some(function(item){ return item.enabled; });
+  $("search-sources").hidden = !needsSource;
+  var suggestions = $("artist-search");
+  suggestions.hidden = true;
+  if (!s.searchTerm && !party && !needsSource && music && s.queueSize){
+    var artists = Array.from(new Set([s.artist].concat((s.queueSongs || []).map(function(song){ return song.artist; }))))
+      .filter(function(name){ return name && name.trim() && name !== "未知歌手"; }).slice(0, 6);
+    var choices = $("artist-choices");
+    var artistKey = JSON.stringify(artists);
+    if (choices.getAttribute("data-artists") !== artistKey){
+      choices.setAttribute("data-artists", artistKey);
+      choices.innerHTML = artists.map(function(name){
+        return '<button type="button">' + esc(name) + '</button>';
+      }).join("");
+    }
+    suggestions.hidden = !artists.length;
+  }
   var total = s.searchResultCount || 0;
   $("search-result-count").textContent = total ? total + (music ? " 首" : " 条") : "";
   var searchError = !s.searchBusy && !total && s.searchTerm && s.searchError ? String(s.searchError) : "";
-  var message = !s.searchTerm ? (party ? "输入歌名或歌手开始点歌" : "输入关键词开始搜索") : !music ? "「" + s.searchTerm + "」的结果请在" + hostName(s) + "查看" :
+  var message = needsSource && !s.searchTerm ? "暂无启用的音源" : !s.searchTerm ? (party ? "输入歌名或歌手开始点歌" : "输入关键词开始搜索") : !music ? "「" + s.searchTerm + "」的结果请在" + hostName(s) + "查看" :
     s.searchBusy ? "正在搜索「" + s.searchTerm + "」…" : total ? (party ? "点歌排到队尾，插播排到下一首" : "点击歌曲播放") :
     searchError ? ("搜索异常：" + searchError) : "没有找到歌曲，可尝试其他关键词或音源";
   if (total > songs.length && music) message += "（手机显示前 " + songs.length + " 首）";

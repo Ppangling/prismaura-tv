@@ -1,19 +1,19 @@
 :root{
-  --bg:#181616; --surface:#242121; --raised:#322e2d; --backdrop:#050506;
-  --fg:#fff6ec; --muted:#b8afa8; --accent:#f1bf85; --accent-fg:#191309;
+  --bg:#121316; --surface:#1e2025; --raised:#2c2f36; --backdrop:#050506;
+  --fg:#f7f6f3; --muted:#acafb8; --accent:#ffcb8c; --accent-fg:#191309;
   --accent-soft:rgba(232,199,141,.11); --accent-border:rgba(232,199,141,.42);
   --accent-glow:rgba(232,199,141,.22); --accent-track:rgba(232,199,141,.28);
-  --line:#373231; --ok:#7BD88F; --bad:#DE8E8E;
-  --serif:"Songti SC",STSong,"Noto Serif CJK SC",serif;
-  --gutter:clamp(16px,5.6vw,26px);
+  --line:#34363c; --ok:#7BD88F; --bad:#DE8E8E;
+  --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif;
+  --gutter:clamp(16px,5vw,24px);
   color-scheme:dark;
 }
 body[data-theme="porcelain"]{
-  --bg:#faf7f1; --surface:#EAE5DB; --raised:#DFD9CD; --backdrop:#CFC9BC;
-  --fg:#242019; --muted:#655E52; --accent:#8A6626; --accent-fg:#FFFFFF;
+  --bg:#f6f4f0; --surface:#ffffff; --raised:#e9e6df; --backdrop:#CFC9BC;
+  --fg:#242019; --muted:#655E52; --accent:#825220; --accent-fg:#FFFFFF;
   --accent-soft:rgba(138,102,38,.10); --accent-border:rgba(138,102,38,.42);
   --accent-glow:rgba(138,102,38,.20); --accent-track:rgba(138,102,38,.26);
-  --line:#CFC6B5; --ok:#2E7D4F; --bad:#A6432F;
+  --line:#e0dbd2; --ok:#2E7D4F; --bad:#A6432F;
   color-scheme:light;
 }
 body[data-theme="mono"]{
@@ -39,9 +39,20 @@ html[data-theme="porcelain"]{background:#CFC9BC}
 html[data-theme="mono"]{background:#000000}
 html[data-theme="custom"]{background:hsl(195,36%,2.5%)}
 body{margin:0;height:100vh;height:100dvh;overflow:hidden;background:var(--backdrop);color:var(--fg);
-  font-family:-apple-system,"PingFang SC","Noto Sans CJK SC",system-ui,sans-serif;
+  font:400 15px/1.45 var(--sans);-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%;
   transition:background .25s,color .25s}
-button{font:inherit;cursor:pointer}
+button,input,textarea,select{font:inherit;min-width:0;color:inherit}
+button{cursor:pointer;background:transparent;border:0;padding:0;appearance:none}
+button:disabled{cursor:default}
+button:not(:disabled):active{opacity:.74}
+button,a,input,select,textarea{scroll-margin-block:12px}
+b,strong{font-weight:600}
+.icon-btn,.action{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none;border-radius:22px;min-height:44px}
+.icon-btn{width:44px;background:var(--surface)}
+.action{padding:0 16px;font-weight:600;font-size:14px;background:var(--accent);color:var(--accent-fg)}
+:is(.icon-btn,.action,.entry-row,.methods,#plugin-file-pick,.switch-label) svg{
+  width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
 button,a,label,summary{touch-action:manipulation}
 [hidden]{display:none !important}
 svg{display:block}

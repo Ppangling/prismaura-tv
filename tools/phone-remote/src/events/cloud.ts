@@ -1,3 +1,4 @@
+import { openSheet, closeSheet } from "../sheets/modal";
 import { poll } from "../api/client";
 import { cloudState, sessionState } from "../store/state";
 import { $, toast } from "../views/dom";
@@ -18,18 +19,20 @@ export function bindCloudEvents() {
   });
   $("cloud-settings").addEventListener("click", function(){
     var src = activeCloudSource();
-    jumpToSourceSettings(src && src.id, false);
+    jumpToSourceSettings(src && src.id);
   });
   $("cloud-login-nudge-btn").addEventListener("click", function(){
     var list = (sessionState.snapshot && sessionState.snapshot.sources) || [];
     var target = list.filter(function(item){ return item.enabled && item.accountFeedNeedsLogin; })[0]
       || allCloudSources().filter(function(item){ return !item.accountFeedReady; })[0];
-    jumpToSourceSettings(target && target.id, true);
+    jumpToSourceSettings(target && target.id);
   });
-  $("panel-cloud").addEventListener("click", function(event){
+  $("cloud-switch").addEventListener("click", function(){ openSheet("切换云端账号", "", "cloud-sources"); });
+  $("cloud-sources").addEventListener("click", function(event){
     var target = event.target as Element;
     var srcBtn = target.closest<HTMLButtonElement>("[data-cloud-source]");
     if (srcBtn){
+      closeSheet();
       var nextId = srcBtn.getAttribute("data-cloud-source");
       if (nextId && nextId !== cloudState.cloudSourceId){
         cloudState.cloudSourceId = nextId;
@@ -41,10 +44,13 @@ export function bindCloudEvents() {
       }
       return;
     }
+  });
+  $("panel-cloud").addEventListener("click", function(event){
+    var target = event.target as Element;
     var loginBtn = target.closest<HTMLButtonElement>("[data-cloud-login]");
     if (loginBtn){
       var loginSourceId = loginBtn.getAttribute("data-cloud-login") || (activeCloudSource() && activeCloudSource().id);
-      jumpToSourceSettings(loginSourceId, true);
+      jumpToSourceSettings(loginSourceId);
       return;
     }
     var src = activeCloudSource();

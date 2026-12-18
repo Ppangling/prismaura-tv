@@ -69,9 +69,9 @@ interface RemoteControls {
   "party-guest-edit": HTMLFormElement;
   "search-form": HTMLFormElement;
   "sheet-form": HTMLFormElement;
-  "import-fold": HTMLDetailsElement;
-  "settings-data-fold": HTMLDetailsElement;
-  "sheet-import-fold": HTMLDetailsElement;
+  "file-submit": HTMLButtonElement;
+  "cloud-switch": HTMLButtonElement;
+  "import-submit": HTMLButtonElement;
   "feedback-mail": HTMLAnchorElement;
 }
 
@@ -92,4 +92,27 @@ export function chip(group, value){
     nodes[i].classList.toggle("on", selected);
     nodes[i].setAttribute("aria-pressed", String(selected));
   }
+}
+
+/** Keep the underlying sheet and its focus intact while confirming a removal. */
+export function confirmAction(action: string, message: string, proceed: () => void){
+  var dialog = $("confirm-action") as HTMLDialogElement;
+  if (!dialog.showModal){
+    if (window.confirm(message)) proceed();
+    return;
+  }
+  if (dialog.open) return;
+  $("confirm-title").textContent = action;
+  $("confirm-message").textContent = message;
+  $("confirm-accept").textContent = action;
+  dialog.returnValue = "";
+  dialog.onkeydown = function(event){ event.stopPropagation(); };
+  function cancel(){ if (dialog.open) dialog.close("cancel"); }
+  window.addEventListener("popstate", cancel);
+  dialog.onclose = function(){
+    window.removeEventListener("popstate", cancel);
+    dialog.onclose = null;
+    if (dialog.returnValue === "accept") proceed();
+  };
+  dialog.showModal();
 }

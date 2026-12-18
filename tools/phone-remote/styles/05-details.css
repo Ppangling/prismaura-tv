@@ -1,0 +1,47 @@
+/* Keep each workflow in its owning panel so delegated form events and drafts survive navigation. */
+body[data-detail] :is(#panel-settings,#panel-sources)>:not(.detail),
+body[data-detail] :is(#mini,.tabs){display:none}
+.detail{display:flex;flex-direction:column;gap:18px;min-width:0;padding-bottom:env(safe-area-inset-bottom)}
+.detail-head{position:sticky;top:0;z-index:4;background:var(--bg);display:flex;align-items:center;gap:12px;padding-block:6px}
+.detail-head h2{font-size:21px;outline:none}
+.detail-content,.settings-menu{display:flex;flex-direction:column;background:var(--surface);border-radius:18px;padding:3px 16px}
+.detail-content>.setting{padding:15px 0}
+.detail-content>.setting+.setting{border-top:1px solid var(--line)}
+.entry-row{display:flex;align-items:center;gap:11px;min-height:60px;text-align:left}
+.entry-row+.entry-row{border-top:1px solid var(--line)}
+.entry-row svg{color:var(--accent)}
+.entry-row b{flex:1;min-width:0;font-size:15px;font-weight:500}
+.entry-row small{max-width:39%;color:var(--muted);font-size:12px;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.entry-row:after{content:"";width:7px;height:7px;border-right:1.5px solid;border-top:1.5px solid;transform:rotate(45deg);color:var(--muted);margin-right:3px;flex:none}
+#panel-sources>.entry-row{padding:0 16px;border-radius:17px;background:var(--surface)}
+.methods{display:flex;padding:4px;border-radius:15px;background:var(--surface)}
+.methods button{flex:1;display:flex;align-items:center;justify-content:center;gap:8px;min-height:44px;border-radius:12px;color:var(--muted);font-size:14px}
+.methods [aria-pressed=true]{background:var(--raised);font-weight:600;color:var(--fg);box-shadow:0 2px 5px #0001}
+.methods svg{width:17px;height:17px}
+.detail .field{gap:10px}
+.detail .field>label:not(:first-child),.detail .sheet-src-choice{margin-top:10px}
+.detail .field input,.detail .sheet-src-choice{background:var(--surface);min-height:52px;border-radius:14px;padding-inline:14px}
+.detail .field .btn{min-height:50px;margin-top:12px;font-size:15px}
+.address-box{position:relative}
+#import-input{padding-right:42px}
+#import-clear{position:absolute;top:0;right:0;height:100%;width:44px;color:var(--muted);font-size:22px}
+#import-input[aria-invalid=true]{border-color:var(--bad)}
+#plugin-file-pick{display:grid;justify-items:center;gap:8px;min-height:164px;align-content:center;background:var(--surface);
+  border:1px dashed var(--accent-border);border-radius:18px;padding:16px;font-size:15px;overflow-wrap:anywhere}
+#plugin-file-pick svg{color:var(--accent);width:30px;height:30px;margin-bottom:4px}
+#file-size{color:var(--muted);font-size:13px}
+#import-hint.invalid,#file-size.invalid{color:var(--bad)}
+.trust-note,#sheet-import-foot{text-align:center}
+.backup-actions,.diag-actions{display:grid;gap:8px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.backup-actions button,.diag-actions button{background:var(--raised);color:var(--fg);border-radius:12px;min-height:46px;padding:10px 8px;font-size:14px;font-weight:500}
+.backup-actions button:disabled,.diag-actions button:disabled{opacity:.52}
+#backup-export{background:var(--accent);color:var(--accent-fg)}
+#musicfree-import,#diag-export{grid-column:1/-1}
+.feedback-links>*{flex:auto}
+@media(max-width:359px){
+  .entry-row{gap:8px}
+  .entry-row b{font-size:14px}
+  .entry-row small{max-width:32%}
+  .chips button{font-size:12px}
+  .settings-menu,.detail-content{padding-inline:12px}
+}

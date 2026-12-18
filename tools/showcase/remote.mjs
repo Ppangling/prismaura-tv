@@ -53,13 +53,13 @@ export async function remote(browser, dir) {
   await shoot('remote')
   await page.locator('#tab-cloud').click()
   for (const i of [1,0]) {
+    await page.locator('#cloud-switch').click()
     await page.locator('[data-cloud-source]').nth(i).click()
     await page.getByText(playlists[i][0], {exact:true}).waitFor()
     await shoot('cloud'+i)
   }
   await page.locator('#tab-settings').click()
-  const group = page.locator('[data-settings-group=playback]')
-  if (!await group.evaluate(el=>el.open)) await group.locator('summary').click()
+  await page.locator('[data-open=settings-playback]').click()
   await page.locator('#lyric-search-btn').click()
   await page.locator('#lyric-lookup button[type=submit]').click()
   await page.locator('[data-candidate]').first().waitFor()

@@ -1,3 +1,4 @@
+import { bindDetailEvents } from "../views/detail";
 import { send } from "../api/client";
 import { closeSheet, openOverlayHistory, restoreMainScroll } from "../sheets/modal";
 import { navigationState, savePartyGuest, searchState, sessionState, sheetsState, sourcesState } from "../store/state";
@@ -8,10 +9,7 @@ import { applySourcesFold } from "../views/sources";
 export function bindNavigationEvents() {
   $("mini-open").addEventListener("click", function(){ $("tab-play").click(); });
   $("idle-search").addEventListener("click", function(){ $("tab-search").click(); });
-  $("show-import").addEventListener("click", function(){
-    $("import-fold").open = true;
-    $("import-fold").scrollIntoView({block:"start"});
-  });
+  bindDetailEvents();
   $("party-guest-pill").addEventListener("click", function(){
     $("party-guest-pill").hidden = true;
     $("party-guest-edit").hidden = false;

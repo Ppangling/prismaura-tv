@@ -635,11 +635,12 @@ test("batch plugin replacement switch updates button labels and dispatches apply
   assert.deepEqual(JSON.parse(sentValue), { id: "rep-1", targetId: "old-1", applyAll: true });
 });
 
-test("multi-source cloud switcher pills omit level badges while keeping active cloud-source-meta (#26)", async () => {
+test("cloud account picker omits levels while the active account shows its name and level (#26)", async () => {
   const freshHtml = fs.readFileSync(PATHS.output, "utf8");
   const executableRealApi = extractSingleScript(freshHtml).replace("{{base}}", JSON.stringify("http://127.0.0.1:19527"));
   const elements = new Map();
   const makeEl = (id = "") => {
+    const listeners = new Map();
     const classes = new Set();
     const attrs = new Map();
     return {
@@ -647,7 +648,7 @@ test("multi-source cloud switcher pills omit level badges while keeping active c
       value: "",
       checked: false,
       disabled: false,
-      hidden: false,
+      hidden: id === "cloud-sources" || id === "sheet" || id === "plugin-replacement",
       textContent: "",
       innerHTML: "",
       title: "",
@@ -668,7 +669,7 @@ test("multi-source cloud switcher pills omit level badges while keeping active c
         },
         contains: (name) => classes.has(name),
       },
-      addEventListener: () => {},
+      addEventListener: (name,fn) => listeners.set(name,fn),
       setAttribute: (k, v) => attrs.set(k, String(v)),
       getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
       removeAttribute: (k) => attrs.delete(k),
@@ -683,7 +684,7 @@ test("multi-source cloud switcher pills omit level badges while keeping active c
       contains: () => false,
       focus: () => {},
       blur: () => {},
-      click: () => {},
+      click: () => listeners.get("click")?.(),
       scrollIntoView: () => {},
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 40 }),
     };
@@ -771,12 +772,16 @@ test("multi-source cloud switcher pills omit level badges while keeping active c
   for (let i = 0; i < 20; i++) await Promise.resolve();
 
   assert.equal(getById("panel-cloud").hidden, false, "#cloud hash must land on Cloud tab once initial /state arrives");
-  assert.equal(getById("cloud-source-meta").textContent, "网易云音乐 · Alice · Lv.10");
-  const pillsHtml = getById("cloud-sources").innerHTML;
-  assert.ok(pillsHtml.includes("<span>网易云音乐</span>"), "First cloud source name missing");
-  assert.ok(pillsHtml.includes("<span>QQ音乐</span>"), "Second cloud source name missing");
-  assert.ok(!pillsHtml.includes("<small>"), "Cloud pills must not render <small> level badges (#26)");
-  assert.ok(!pillsHtml.includes("Lv.10") && !pillsHtml.includes("绿钻Lv.8"), "Cloud pills must omit level text (#26)");
+  assert.equal(getById("cloud-name").textContent, "网易云音乐");
+  assert.equal(getById("cloud-source-meta").textContent, "Alice · Lv.10");
+  assert.equal(getById("cloud-sources").hidden, true);
+  getById("cloud-switch").click();
+  assert.equal(getById("cloud-sources").hidden, false);
+  const accountsHtml = getById("cloud-sources").innerHTML;
+  assert.ok(accountsHtml.includes("<span>网易云音乐</span>"), "First cloud source name missing");
+  assert.ok(accountsHtml.includes("<span>QQ音乐</span>"), "Second cloud source name missing");
+  assert.ok(!accountsHtml.includes("<small>"), "Account rows must not render <small> level badges (#26)");
+  assert.ok(!accountsHtml.includes("Lv.10") && !accountsHtml.includes("绿钻Lv.8"), "Account rows must omit level text (#26)");
   const playlistsHtml = getById("cloud-playlists-body").innerHTML;
   assert.ok(playlistsHtml.includes("feed-playlist-mono") && playlistsHtml.includes(">华<"), "Monogram tile should skip leading punctuation");
   assert.ok(playlistsHtml.includes("85 首 · 收藏"), "Playlist subtitle should show count first");

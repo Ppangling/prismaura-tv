@@ -181,8 +181,12 @@ export function submitAction(form: HTMLElement, type: string, value: string, fee
     delete feedback.dataset.revision;
     feedback.dataset.localPending = "true"; setFeedback(feedback, "正在提交…", false, true);
   }
-  var buttons = !form ? [] : (form.tagName === "BUTTON" ? [form as HTMLButtonElement] : Array.from(form.querySelectorAll("button")));
-  if (feedback === $("import-result")) buttons = Array.from(new Set(buttons.concat([$("plugin-file-pick"), $("import-form").querySelector("button")])));
+  var buttons: (HTMLButtonElement | HTMLInputElement)[] = [];
+  if (form){
+    buttons = form.tagName === "BUTTON" || form.tagName === "INPUT"
+      ? [form as HTMLButtonElement | HTMLInputElement] : Array.from(form.querySelectorAll("button"));
+  }
+  if (feedback === $("import-result")) buttons = Array.from(new Set(buttons.concat([$("plugin-file-pick"), $("import-submit"), $("file-submit")])));
   var disabled = buttons.map(function(button){ return button.disabled; });
   buttons.forEach(function(button){ button.disabled = true; });
   return send(type, value, null, feedback).then(function(result){

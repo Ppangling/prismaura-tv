@@ -123,7 +123,7 @@ export function renderCloudPlaylists(){
   if (!src){
     card.hidden = true;
     $("cloud-refresh").disabled = false;
-    $("cloud-refresh").textContent = "刷新";
+    $("cloud-refresh").removeAttribute("aria-busy");
     return;
   }
   if (!src.accountFeedReady){
@@ -140,13 +140,13 @@ export function renderCloudPlaylists(){
       + '<p style="margin:12px 0 0"><button type="button" class="btn" data-cloud-login="' + esc(src.id) + '">' + btnLabel + '</button></p>'
       + '</div>';
     $("cloud-refresh").disabled = false;
-    $("cloud-refresh").textContent = "刷新";
+    $("cloud-refresh").removeAttribute("aria-busy");
     return;
   }
   if (!src.supportsUserPlaylists){
     card.hidden = true;
     $("cloud-refresh").disabled = false;
-    $("cloud-refresh").textContent = "刷新";
+    $("cloud-refresh").removeAttribute("aria-busy");
     return;
   }
   card.hidden = false;
@@ -176,7 +176,7 @@ export function renderCloudPlaylists(){
   }
   $("cloud-playlists-body").innerHTML = html;
   $("cloud-refresh").disabled = busy;
-  $("cloud-refresh").textContent = entry.loading ? "刷新中…" : "刷新";
+  $("cloud-refresh").setAttribute("aria-busy", String(entry.loading));
 }
 export function loadCloudPlaylists(sourceId, append, refresh){
   var src = activeCloudSource();
@@ -267,6 +267,7 @@ export function renderCloud(s: RemoteSnapshot, readySources: RemoteSource[]){
     cloudState.cloudSignature = "";
     cloudState.cloudPlaylists = {};
     $("cloud-header-card").hidden = true;
+    $("cloud-switch").hidden = true;
     $("cloud-picks-card").hidden = true;
     $("cloud-playlists-card").hidden = true;
     return;
@@ -308,30 +309,27 @@ export function renderCloud(s: RemoteSnapshot, readySources: RemoteSource[]){
   cloudState.cloudSignature = sig;
 
   var info = active.accountInfo || null;
-  var metaParts = [active.name];
-  if (info && info.profile && info.profile.nickname) metaParts.push(info.profile.nickname);
-  if (active.accountFeedReady){
-    if (info && info.level) metaParts.push(info.level);
-  } else {
-    metaParts.push(info && info.status === "expired" ? "登录已过期" : "未登录");
-  }
-  $("cloud-source-meta").textContent = metaParts.join(" · ");
+  var name = active.name || "云端账号";
+  $("cloud-switch").hidden = false;
+  $("cloud-switch").disabled = cloudList.length < 2;
+  $("cloud-name").textContent = name;
+  $("cloud-initial").textContent = playlistMonogram(name);
+  var profile = info && info.profile && info.profile.nickname;
+  $("cloud-source-meta").textContent = active.accountFeedReady
+    ? [profile || "已登录", info && info.level].filter(Boolean).join(" · ")
+    : info && info.status === "expired" ? "登录已过期" : "未登录";
 
-  var switcher = $("cloud-sources");
-  if (cloudList.length >= 2){
-    switcher.hidden = false;
-    switcher.innerHTML = cloudList.map(function(item){
-      var on = item.id === active.id;
-      var suffix = "";
-      if (!item.accountFeedReady){
-        suffix = (item.accountInfo && item.accountInfo.status === "expired") ? " · 已过期" : " · 未登录";
-      }
-      return '<button type="button" class="cloud-src-pill' + (on ? ' on' : '') + '" data-cloud-source="' + esc(item.id) + '" aria-pressed="' + (on ? 'true' : 'false') + '">'
-        + '<span>' + esc(item.name) + esc(suffix) + '</span></button>';
-    }).join("");
-  } else {
-    switcher.hidden = true;
-    switcher.innerHTML = "";
+  var accountRows = cloudList.map(function(item){
+    var on = item.id === active.id;
+    var label = item.accountFeedReady ? "已登录" : item.accountInfo && item.accountInfo.status === "expired" ? "已过期" : "未登录";
+    return '<button type="button" class="sheet-option' + (on ? ' on' : '') + '" data-cloud-source="' + esc(item.id) + '" aria-pressed="' + on + '">'
+      + '<span>' + esc(item.name) + '</span><span class="account-label">' + label + '</span></button>';
+  }).join("");
+
+  var picker = $("cloud-sources");
+  if (picker.getAttribute("data-options") !== accountRows){
+    picker.setAttribute("data-options", accountRows);
+    picker.innerHTML = accountRows;
   }
 
   var picks = [];

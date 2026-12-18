@@ -1,51 +1,103 @@
-import { send, submitAction } from "../api/client";
+import { dismissFeedback, send, submitAction } from "../api/client";
 import { focusPluginReplacement, renderPluginReplacement, showSheetImportSource, submitPluginReplacement } from "../sheets/modal";
 import { hostName, isAllowedFileType, looksLikeBinaryText, sessionState, sheetsState } from "../store/state";
-import { $, toast } from "../views/dom";
+import { $ } from "../views/dom";
 
 export function bindImportsEvents() {
+  $("search-sources").addEventListener("click", function(){ $("tab-sources").click(); });
+  $("artist-choices").addEventListener("click", function(event){
+    var choice = (event.target as Element).closest("button");
+    if (!choice) return;
+    $("search-input").value = choice.textContent;
+    $("search-form").requestSubmit();
+  });
   $("search-form").addEventListener("submit", function(event){
     event.preventDefault();
     var input = $("search-input"), q = input.value.trim();
     if (!q){ input.focus(); return; }
     send("search", q, function(){ input.blur(); });
   });
+  function selectMethod(file: boolean){
+    $("method-url").setAttribute("aria-pressed", String(!file));
+    $("method-file").setAttribute("aria-pressed", String(file));
+    $("import-form").hidden = file;
+    $("local-import").hidden = !file;
+  }
+  $("method-url").addEventListener("click", function(){ selectMethod(false); });
+  $("method-file").addEventListener("click", function(){ selectMethod(true); });
+
+  var address = $("import-input");
+  function updateAddress(error?: string){
+    $("import-clear").hidden = !address.value;
+    $("import-hint").textContent = error || "支持插件脚本和订阅清单。";
+    $("import-hint").classList.toggle("invalid", !!error);
+    address.setAttribute("aria-invalid", String(!!error));
+  }
+  address.addEventListener("input", function(){ updateAddress(); });
+  $("import-clear").addEventListener("click", function(){
+    address.value = "";
+    dismissFeedback($("import-result"));
+    updateAddress();
+    address.focus();
+  });
   $("import-form").addEventListener("submit", function(event){
     event.preventDefault();
-    var input = $("import-input"), url = input.value.trim();
-    if (!url){ input.focus(); return; }
-    submitAction(this, "import", url, $("import-result"), function(){ if (input.value.trim() === url) input.value = ""; input.blur(); });
+    var url = address.value.trim();
+    if (!url || !address.validity.valid || !/^https?:\/\//i.test(url)){
+      updateAddress("请填写完整的 http:// 或 https:// 地址");
+      address.focus();
+      return;
+    }
+    submitAction(this, "import", url, $("import-result"), function(){
+      if (address.value.trim() === url){ address.value = ""; updateAddress(); address.blur(); }
+    });
   });
-  $("plugin-file-pick").addEventListener("click", function(){ $("plugin-file").click(); });
-  $("plugin-file").addEventListener("change", function(){
-    var input = this;
-    var file = input.files && input.files[0];
-    if (!file) return;
+
+  var picker = $("plugin-file");
+  var fileSubmit = $("file-submit");
+  function showFile(file?: File, error?: string){
+    if (!file) picker.value = "";
+    $("file-name").textContent = file ? file.name : "选择本地文件";
+    $("file-size").textContent = error || (file ? Math.ceil(file.size / 1024) + " KB · 点击重选" : "插件 .js、.mjs、.cjs 或订阅 .json");
+    $("file-size").classList.toggle("invalid", !!error);
+    fileSubmit.disabled = !file;
+  }
+  $("plugin-file-pick").addEventListener("click", function(){ picker.click(); });
+  picker.addEventListener("change", function(){
+    dismissFeedback($("import-result"));
+    var file = picker.files && picker.files[0];
+    if (!file){ showFile(); return; }
     if (!isAllowedFileType(file, [".js", ".mjs", ".cjs", ".json"])){
-      toast("仅支持导入 .js 插件脚本或 .json 订阅文件");
-      input.value = "";
+      showFile(null, "请选择插件脚本或 JSON 订阅文件");
       return;
     }
-    var maxPluginBytes = Number(sessionState.snapshot && sessionState.snapshot.maxPluginBytes);
-    if (!isFinite(maxPluginBytes) || maxPluginBytes <= 0){ toast("请先连接" + hostName(sessionState.snapshot) + "再导入插件"); input.value = ""; return; }
-    var isJsonManifest = /\.json$/i.test(file.name || "");
-    var maxAllowedBytes = isJsonManifest ? Number((sessionState.snapshot && sessionState.snapshot.maxManifestBytes) || (384 * 1024)) : maxPluginBytes;
-    if (file.size > maxAllowedBytes){
-      toast((isJsonManifest ? "订阅文件超过 " : "插件文件超过 ") + Math.round(maxAllowedBytes / 1024) + " KiB");
-      input.value = "";
+    var snapshot = sessionState.snapshot;
+    if (!snapshot || !isFinite(snapshot.maxPluginBytes) || !(snapshot.maxPluginBytes > 0)){ showFile(null, "请先连接" + hostName(snapshot)); return; }
+    var limit = /\.json$/i.test(file.name) ? snapshot.maxManifestBytes || 384 * 1024 : snapshot.maxPluginBytes;
+    if (!file.size || !isFinite(limit) || file.size > limit){
+      showFile(null, !file.size ? "文件为空，请重新选择" : "文件超过 " + Math.round(limit / 1024) + " KB，请重新选择");
       return;
     }
+    showFile(file);
+  });
+  fileSubmit.addEventListener("click", function(){
+    var file = picker.files && picker.files[0];
+    if (!file || fileSubmit.disabled) return;
     var reader = new FileReader();
+    fileSubmit.disabled = true;
     reader.onload = function(){
+      if (picker.files[0] !== file || sessionState.snapshot?.partyMode) return;
       var rawText = String(reader.result || "");
       if (looksLikeBinaryText(rawText)){
-        toast("文件包含二进制内容，请选择 .js 或 .json 文本文件");
-        input.value = "";
+        showFile(null, "文件包含二进制内容，请选择文本文件");
         return;
       }
-      submitAction(null, "importFile", JSON.stringify({name:file.name, source:rawText}), $("import-result"), function(){ input.value = ""; });
+      fileSubmit.disabled = false;
+      submitAction(fileSubmit, "importFile", JSON.stringify({name:file.name, source:rawText}), $("import-result"), function(){
+        if (picker.files[0] === file) showFile();
+      });
     };
-    reader.onerror = function(){ toast("无法读取插件文件"); input.value = ""; };
+    reader.onerror = function(){ showFile(null, "文件读取失败，请重新选择"); };
     reader.readAsText(file, "UTF-8");
   });
   $("plugin-replacement-cancel").addEventListener("click", function(){ submitPluginReplacement("cancel", false); });

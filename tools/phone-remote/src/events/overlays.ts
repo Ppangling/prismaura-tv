@@ -2,7 +2,7 @@ import { dismissFeedback, poll, send, sendControl, submitAction } from "../api/c
 import { commitSourceOrder } from "./sources";
 import { openSheet, closeSheet, openSourceConfig, preferenceChoices, removeSource, requestQueueCenter, requestQueueScrollTop, restoreMainScroll, showHomeShelves, showLyricFallbacks, showPreference, showRadioSources, showSourceDetail, showSourcePlatformSheet } from "../sheets/modal";
 import { cloudState, hostName, navigationState, preferencesState, searchState, sessionState, sheetsState, sourcesState } from "../store/state";
-import { $, toast } from "../views/dom";
+import { $, toast, confirmAction } from "../views/dom";
 import { handleFeedActionExpired, loadAccountFeed, openAccountFeed, openAccountFeedSheet, postFeedAction, renderAccountFeedSheet } from "../views/account-feeds";
 import { renderPreferences, renderSheetTarget } from "../views/player";
 import { sourceNode } from "../views/sources";
@@ -134,11 +134,12 @@ export function bindOverlaysEvents() {
     var subRemove = target.closest<HTMLButtonElement>("[data-sub-sheet-remove]");
     if (subRemove && !subRemove.disabled){
       var rmUrl = subRemove.getAttribute("data-sub-sheet-remove") || "";
-      if (!confirm("移除此订阅地址？已安装的音源、歌单和收藏都会保留")) return;
-      sheetsState.sheetSubActiveUrl = "";
-      submitAction(subRemove, "subscriptionRemove", rmUrl, $("sources-result"), function(){
-        sourcesState.sourcesSignature = "";
-        poll();
+      confirmAction("移除订阅", "移除此订阅地址？已安装的音源、歌单和收藏都会保留", function(){
+        sheetsState.sheetSubActiveUrl = "";
+        submitAction(subRemove, "subscriptionRemove", rmUrl, $("sources-result"), function(){
+          sourcesState.sourcesSignature = "";
+          poll();
+        });
       });
       return;
     }
@@ -294,19 +295,21 @@ export function bindOverlaysEvents() {
         closeSheet();
         submitAction(null, "sourceUpdate", actId, $("sources-result"), function(){ delete cloudState.cloudPlaylists[actId]; cloudState.cloudSignature = ""; });
       } else if (actName === "reset"){
-        if (!confirm("重置音源「" + actSrc.name + "」填写的参数和本机保存的登录信息？音源、收藏与歌单会保留")) return;
-        closeSheet();
-        submitAction(null, "sourceResetConfig", actId, $("sources-result"), function(){
-          delete cloudState.cloudPlaylists[actId];
-          cloudState.cloudSignature = "";
-          sourcesState.openConfig = null;
-          sourcesState.sourcesSignature = "";
-          poll();
+        confirmAction("重置配置", "重置音源「" + actSrc.name + "」填写的参数和本机保存的登录信息？音源、收藏与歌单会保留", function(){
+          closeSheet();
+          submitAction(null, "sourceResetConfig", actId, $("sources-result"), function(){
+            delete cloudState.cloudPlaylists[actId];
+            cloudState.cloudSignature = "";
+            sourcesState.openConfig = null;
+            sourcesState.sourcesSignature = "";
+            poll();
+          });
         });
       } else if (actName === "remove"){
-        if (!confirm("删除音源「" + actSrc.name + "」？收藏与播放记录不会受影响")) return;
-        closeSheet();
-        removeSource(actSrc);
+        confirmAction("移除音源", "删除音源「" + actSrc.name + "」？收藏与播放记录不会受影响", function(){
+          closeSheet();
+          removeSource(actSrc);
+        });
       }
       return;
     }
@@ -374,12 +377,13 @@ export function bindOverlaysEvents() {
       var rmKey = queueRemove.getAttribute("data-queue-key") || "";
       var rmEntryId = queueRemove.getAttribute("data-queue-entry") || "";
       var rmTitle = queueRemove.getAttribute("data-queue-title") || "歌曲";
-      if (!confirm("确定将「" + rmTitle + "」移出播放列表？")) return;
-      queueRemove.disabled = true;
-      send("queueRemove", JSON.stringify({index: rmIndex, key: rmKey, entryId: rmEntryId}), function(){
-        toast("已移出：" + rmTitle);
-      }).then(function(res){
-        if ((!res || !res.ok) && queueRemove.isConnected) queueRemove.disabled = false;
+      confirmAction("移出队列", "确定将「" + rmTitle + "」移出播放列表？", function(){
+        queueRemove.disabled = true;
+        send("queueRemove", JSON.stringify({index: rmIndex, key: rmKey, entryId: rmEntryId}), function(){
+          toast("已移出：" + rmTitle);
+        }).then(function(res){
+          if ((!res || !res.ok) && queueRemove.isConnected) queueRemove.disabled = false;
+        });
       });
       return;
     }

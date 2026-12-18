@@ -1,10 +1,10 @@
 import type { RemoteAccountInfo, RemoteSource } from "../api/snapshot";
-import { openSourceConfig } from "../sheets/modal";
+import { openSourceConfig, showSourceDetail } from "../sheets/modal";
 import { navigationState, sessionState, sourcesState } from "../store/state";
 import { $, esc } from "./dom";
 import { showTab } from "./player";
 
-export function jumpToSourceSettings(sourceId, openForm){
+export function jumpToSourceSettings(sourceId: string){
   navigationState.tabChosen = true;
   showTab("sources");
   try { history.replaceState(null, "", "#sources"); } catch (e) {}
@@ -15,11 +15,11 @@ export function jumpToSourceSettings(sourceId, openForm){
     var node = sourceId ? sourceNode(sourceId) : $("sources").querySelector(".src");
     if (!node) return;
     node.scrollIntoView({block:"center"});
-    if (openForm){
-      var targetSource = null;
-      ((sessionState.snapshot && sessionState.snapshot.sources) || []).forEach(function(entry){ if (entry.id === (sourceId || node.getAttribute("data-id"))) targetSource = entry; });
-      if (targetSource) openSourceConfig(targetSource);
-    }
+    var id = node.getAttribute("data-id");
+    var source = (sessionState.snapshot?.sources || []).find(function(item){ return item.id === id; });
+    if (!source || sourcesState.openConfig === id) return;
+    if (source.fields?.length) openSourceConfig(source);
+    else showSourceDetail(id);
   });
 }
 
@@ -54,11 +54,9 @@ export function renderSources(list: RemoteSource[]){
   if (batchBtn){
     batchBtn.hidden = !list.length || sourcesState.batchMode;
   }
-  var importFold = $("import-fold");
   if (!list.length){
     if (batchBar) batchBar.hidden = true;
-    if (importFold && !importFold.dataset.userToggled) importFold.open = true;
-    if (sourcesState.sourcesSignature !== "empty"){ box.innerHTML = '<p class="empty">还没有音源，展开下方「导入插件或订阅」添加吧</p>'; sourcesState.sourcesSignature = "empty"; }
+    if (sourcesState.sourcesSignature !== "empty"){ box.innerHTML = '<p class="empty">还没有音源，点上方「添加音源」导入插件或订阅。</p>'; sourcesState.sourcesSignature = "empty"; }
     return;
   }
   if (batchBar){
@@ -115,7 +113,7 @@ export function renderSources(list: RemoteSource[]){
   var hintHtml = canReorder ? '<p class="src-order-hint">拖动左侧手柄调整顺序，首页、云端、搜索及自动换源将同步生效</p>' : '';
   box.innerHTML = hintHtml + '<div class="src-flat">' + list.map(function(s){ return sourceMarkup(s, canReorder, sourcesState.batchMode, !!sourcesState.batchSelected[s.id]); }).join("") + '</div>';
   if (focusedId && focusedAction){
-    var row = sourceNode(focusedId), target = row && row.querySelector<HTMLButtonElement>('[data-act="' + focusedAction + '"]');
+    var row = sourceNode(focusedId), target = row && row.querySelector<HTMLButtonElement | HTMLInputElement>('[data-act="' + focusedAction + '"]');
     if (target && !target.disabled) target.focus({preventScroll:true});
   }
   if (keepScroll !== null && main) main.scrollTop = keepScroll;
@@ -190,8 +188,7 @@ function sourceMarkup(s: RemoteSource, canReorder: boolean, batchMode: boolean, 
       + '<small>' + esc(metaLine) + '</small>'
       + '</button>'
       + '<button type="button" class="src-more" data-act="menu" aria-label="' + esc(s.name) + ' 更多操作">⋯</button>'
-      + '<button type="button" class="switch' + (s.enabled ? " on" : "") + '" data-act="toggle" aria-pressed="' + (s.enabled ? "true" : "false")
-      + '" aria-label="' + esc(s.name) + (s.enabled ? " 已启用" : " 已停用") + '"></button>'
+      + '<label class="src-enable"><input class="switch" type="checkbox" data-act="toggle" aria-label="启用' + esc(s.name) + '"' + (s.enabled ? ' checked' : '') + '></label>'
       + '</div>';
 }
 export function sourceNode(id: string){

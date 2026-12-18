@@ -1,3 +1,4 @@
+import { detailParent, showDetail } from "./detail";
 import { online, renderTaskMessages, send, settleTasks } from "../api/client";
 import type { RemoteSnapshot } from "../api/snapshot";
 import { displayedPosition } from "../store/playback-clock";
@@ -54,6 +55,7 @@ export function showTab(name: string){
   }
   var main = document.querySelector(".main");
   var changed = name !== navigationState.tab;
+  if (changed) showDetail("");
   if (changed) navigationState.tabScroll[navigationState.tab] = main.scrollTop;
   // 两种视图共用同一个图片节点，切页保留加载和备用封面的状态。
   if (changed && (name === "play" || navigationState.tab === "play")){
@@ -82,11 +84,10 @@ export function visibleTabNames(){
 
 export function landFromLink(){
   var entry = location.hash.slice(1);
-  var form = entry === "import-source" ? "import-form" : entry === "import-sheet" ? "sheet-form" : null;
-  var fold: "import-fold" | "sheet-import-fold" | null = entry === "import-source" ? "import-fold" : entry === "import-sheet" ? "sheet-import-fold" : null;
-  if (!form && tabNames.indexOf(entry) < 0) return false;
+  var parent = detailParent(entry);
+  if (!parent && tabNames.indexOf(entry) < 0) return false;
   navigationState.tabChosen = false;
-  var target = form ? "sources" : entry;
+  var target = parent || entry;
   if (sessionState.snapshot && sessionState.snapshot.partyMode && (target === "cloud" || target === "sources" || target === "settings")) {
     showTab("search");
     return true;
@@ -97,8 +98,7 @@ export function landFromLink(){
     return true;
   }
   showTab(target);
-  if (fold && $(fold)) $(fold).open = true;
-  if (form) requestAnimationFrame(function(){ $(form).scrollIntoView({block:"start"}); });
+  showDetail(parent ? entry : "");
   return true;
 }
 
@@ -174,13 +174,13 @@ function applyHostLabels(s: RemoteSnapshot){
   navigationState.appliedHostLabel = host;
   if ($("open-tv-search-text")) $("open-tv-search-text").textContent = "打开" + host + "搜索页";
   if ($("sheet-import-btn")) $("sheet-import-btn").textContent = "导入到" + host + "歌单";
-  if ($("sheet-import-foot")) $("sheet-import-foot").textContent = "链接交给对应音源解析；私有歌单需先配置对应音源的 Cookie。导入成功后将保存在" + host + "「我的 → 歌单」中。";
+  if ($("sheet-import-foot")) $("sheet-import-foot").textContent = "保存到" + host + "「我的 → 歌单」。私有歌单需先登录相应账号。";
   if ($("settings-page-eyebrow")) $("settings-page-eyebrow").textContent = host + "页面";
-  if ($("settings-quick-hint")) $("settings-quick-hint").textContent = "切页与配色会实时同步到" + host + "，播放不会中断";
+  if ($("settings-quick-hint")) $("settings-quick-hint").textContent = "配色会同步到" + host + "，不影响播放。";
   var shelvesBtnSmall = $("home-shelves") && $("home-shelves").querySelector("small");
   if (shelvesBtnSmall) shelvesBtnSmall.textContent = "取消勾选即从" + host + "首页隐藏，不删除收藏或歌单";
-  if ($("backup-cred-hint")) $("backup-cred-hint").textContent = "默认脱敏不含凭据；勾选导出需在" + host + "确认";
-  if ($("backup-meta-hint")) $("backup-meta-hint").textContent = "包含收藏、最近播放、音源与设置；恢复会覆盖" + host + "当前数据，导入 MusicFree（v1 / v2）则合并追加。";
+  if ($("backup-cred-hint")) $("backup-cred-hint").textContent = "默认不导出，开启后需在" + host + "确认。";
+  if ($("backup-meta-hint")) $("backup-meta-hint").textContent = "恢复备份会覆盖" + host + "的收藏、播放记录、音源和设置。MusicFree v1 / v2 备份会合并到现有曲库。";
   if ($("settings-foot")) $("settings-foot").textContent = "手机需要与" + host + "在同一局域网";
 }
 
@@ -197,6 +197,10 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
   if (playbackState.pendingSeek && (playbackState.pendingSeek.key !== s.songKey || !s.seekable ||
       (playbackState.pendingSeek.accepted && Math.abs((s.position || 0) - playbackState.pendingSeek.position) < 2000) ||
       performance.now() - playbackState.pendingSeek.sentAt > 5000)) playbackState.pendingSeek = null;
+  if (sessionState.snapshot && !!sessionState.snapshot.partyMode !== !!s.partyMode){
+    var confirmation = $("confirm-action") as HTMLDialogElement;
+    if (confirmation.open) confirmation.close("cancel");
+  }
   sessionState.snapshot = s;
   applyHostLabels(s);
   var host = hostName(s);
@@ -251,6 +255,7 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
       }).join("") + (uniqueNames.length > 6 ? '<span class="cloud-nudge-pill">+' + (uniqueNames.length - 6) + '</span>' : '');
     }
   }
+  if (sheetsState.sheetKind === "cloud-sources" && (!readyCloudSources.length || allSources.length < 2)) closeSheet();
   if (party) {
     if (sheetsState.sheetOpen && sheetsState.sheetKind !== "sources") closeSheet();
     if (navigationState.tab === "cloud" || navigationState.tab === "sources" || navigationState.tab === "settings") showTab("search");
@@ -264,7 +269,7 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
   $("where").textContent = host + " · " + (s.mvActive ? "MV" : s.playerOpen ? "播放器" : pageLabels[s.page] || s.page);
   var scopedStatus = Object.keys(s.tasks || {}).some(function(key){ return s.tasks[key].message === s.status; });
   var status = s.status || "";
-  var routinePlayback = /^(正在播放|已暂停|上次听到)/.test(status) ||
+  var routinePlayback = /^(正在播放|已暂停|上次听到|已有手机连入遥控)/.test(status) ||
     status === "播放完毕" ||
     (status === "正在连接播放器…" && s.playbackPhase !== "Connecting");
   $("status").textContent = party || scopedStatus || routinePlayback ? "" : status;
@@ -305,7 +310,6 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
   $("restore-result").hidden = !restoreText;
   $("restore-result").textContent = restoreText;
   $("restore-result").classList.toggle("failed", !!backupState.restoreLocalError || !!s.restoreFailed);
-  if ((restoreText || backupBusy) && $("settings-data-fold")) $("settings-data-fold").open = true;
   $("backup-import").disabled = backupBusy || party;
   $("backup-export").disabled = backupBusy || party;
   if ($("backup-include-credentials")) $("backup-include-credentials").disabled = backupBusy || party;
@@ -489,7 +493,7 @@ export function renderSheetTarget(s: RemoteSnapshot){
   var line = $("sheet-target");
   var text = !capable ? "没有支持链接导入的音源，请先添加并启用"
     : chosen ? ("将优先使用「" + chosen.name + "」，失败时仅尝试同平台其他音源")
-    : ("自动 · 按链接识别平台匹配（共 " + capable + " 个支持导入的音源）");
+    : ("按链接匹配，" + capable + " 个音源可用。");
   if (line.textContent !== text) line.textContent = text;
   line.hidden = false;
   $("sheet-import-btn").disabled = !capable || !!s.importBusy;

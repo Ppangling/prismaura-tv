@@ -1,7 +1,7 @@
 import { poll, send, submitAction } from "../api/client";
 import { openSourceConfig, removeSource, showSourceDetail, showSubscriptionsSheet } from "../sheets/modal";
 import { cloudState, sessionState, sourcesState } from "../store/state";
-import { $, toast } from "../views/dom";
+import { $, toast, confirmAction } from "../views/dom";
 import { openAccountFeed } from "../views/account-feeds";
 import { renderFilters } from "../views/search";
 import { applySourcesFold, renderSources } from "../views/sources";
@@ -44,7 +44,7 @@ export function bindSourcesEvents() {
       if (feedSource) openAccountFeed(feedSource, feedButton.getAttribute("data-feed"));
       return;
     }
-    var button = target.closest<HTMLButtonElement>("button[data-act]");
+    var button = target.closest<HTMLButtonElement | HTMLInputElement>("[data-act]");
     if (!button || button.disabled) return;
     var host = button.closest(".src");
     if (!host) return;
@@ -62,10 +62,9 @@ export function bindSourcesEvents() {
     }
     if (action === "toggle"){
       var prevEnabled = !!source.enabled;
-      var nextEnabled = !prevEnabled;
-      button.classList.toggle("on", nextEnabled);
+      var toggle = button as HTMLInputElement;
+      var nextEnabled = toggle.checked;
       button.classList.add("busy");
-      button.setAttribute("aria-pressed", String(nextEnabled));
       host.classList.toggle("off", !nextEnabled);
       submitAction(button, "sourceToggle", id, $("sources-result"), function(){
         source.enabled = nextEnabled;
@@ -74,8 +73,7 @@ export function bindSourcesEvents() {
       }).then(function(result){
         button.classList.remove("busy");
         if (!result || !result.ok){
-          button.classList.toggle("on", prevEnabled);
-          button.setAttribute("aria-pressed", String(prevEnabled));
+          toggle.checked = prevEnabled;
           host.classList.toggle("off", !prevEnabled);
         }
         poll();
@@ -87,17 +85,11 @@ export function bindSourcesEvents() {
     else if (action === "update") submitAction(button, "sourceUpdate", id, $("sources-result"), function(){ delete cloudState.cloudPlaylists[id]; cloudState.cloudSignature = ""; });
     else if (action === "config") openSourceConfig(source);
     else if (action === "remove"){
-      if (!confirm("删除音源「" + source.name + "」？收藏与播放记录不会受影响")) return;
-      removeSource(source);
+      confirmAction("移除音源", "删除音源「" + source.name + "」？收藏与播放记录不会受影响", function(){
+        removeSource(source);
+      });
     }
   });
-
-  $("panel-sources").addEventListener("toggle", function(event){
-    var target = event.target as HTMLElement;
-    if (target && target.hasAttribute && target.hasAttribute("data-sources-fold")){
-      target.dataset.userToggled = "1";
-    }
-  }, true);
 
   $("sources-subs-btn").addEventListener("click", showSubscriptionsSheet);
   $("sources-update").addEventListener("click", function(){ submitAction(this, "sourcesUpdate", "", $("sources-result")); });
@@ -168,8 +160,9 @@ export function bindSourcesEvents() {
   if (batchRemove) batchRemove.addEventListener("click", function(){
     var ids = selectedBatchIds();
     if (!ids.length) return;
-    if (!confirm("移除已选的 " + ids.length + " 个音源？歌单、收藏和播放记录不会受影响")) return;
-    runBatchAction(this, "remove", ids);
+    confirmAction("批量移除", "移除已选的 " + ids.length + " 个音源？歌单、收藏和播放记录不会受影响", function(){
+      runBatchAction(batchRemove, "remove", ids);
+    });
   });
 
   (function initSourceDragReorder(){

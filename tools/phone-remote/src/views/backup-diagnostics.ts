@@ -1,7 +1,7 @@
 import { fetchJson, online, partyClientId, poll } from "../api/client";
 import { backupState, hostName, isAllowedFileType, looksLikeBinaryText, sessionState, sourcesState } from "../store/state";
 import { base, preview } from "../api/config";
-import { $, toast } from "./dom";
+import { $, toast, confirmAction } from "./dom";
 import { render } from "./player";
 
 export function bindBackupDiagnosticsEvents() {
@@ -100,45 +100,47 @@ export function bindBackupDiagnosticsEvents() {
     if (!isAllowedFileType(file, [".json"])){ toast("仅支持 .json 格式的备份文件"); this.value = ""; return; }
     if (file.size > 32 * 1024 * 1024){ toast("备份文件超过 32 MB"); this.value = ""; return; }
     var host = hostName(sessionState.snapshot);
-    if (!confirm("恢复会覆盖" + host + "上的收藏、音源与设置，且需在" + host + "确认，确定继续？")){ this.value = ""; return; }
-    var reader = new FileReader();
-    reader.onload = function(){
-      var rawText = String(reader.result || "");
-      if (looksLikeBinaryText(rawText)){ toast("文件格式无效，请选择 .json 备份文件"); $("backup-file").value = ""; return; }
-      backupState.restoreSubmitting = true; backupState.restoreLocalError = "";
-      sourcesState.openConfig = null; sourcesState.sourcesSignature = "";
-      if (sessionState.snapshot) render(sessionState.snapshot, true);
-      fetchJson("/api/backup/restore?cid=" + encodeURIComponent(partyClientId), {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: rawText,
-      }, 35000).then(function(result){
-        backupState.restoreSubmitting = false;
-        $("backup-file").value = "";
-        if (!result || !result.ok) {
-          var errMsg = (result && result.error) || "请稍后重试";
-          backupState.restoreLocalError = "无法开始恢复：" + errMsg;
-          toast(errMsg);
-        } else if (result.pendingConfirmation && result.message) {
-          toast(result.message);
-        }
+    this.value = "";
+    confirmAction("恢复备份", "恢复会覆盖" + host + "上的收藏、音源与设置。继续后还需在" + host + "确认。", function(){
+      var reader = new FileReader();
+      reader.onload = function(){
+        var rawText = String(reader.result || "");
+        if (looksLikeBinaryText(rawText)){ toast("文件格式无效，请选择 .json 备份文件"); $("backup-file").value = ""; return; }
+        backupState.restoreSubmitting = true; backupState.restoreLocalError = "";
+        sourcesState.openConfig = null; sourcesState.sourcesSignature = "";
         if (sessionState.snapshot) render(sessionState.snapshot, true);
-        poll();
-      }).catch(function(err){
-        backupState.restoreSubmitting = false;
-        $("backup-file").value = "";
-        var expired = !!(err && err.expired);
-        online(false, expired);
-        backupState.restoreLocalError = expired
-          ? "当前连接已失效，请在" + hostName(sessionState.snapshot) + "重新扫码连接"
-          : "恢复备份请求失败，请检查连接后重试";
-        toast(expired ? "连接已失效，请重新扫码" : "恢复请求失败，请检查连接后重试");
-        if (sessionState.snapshot) render(sessionState.snapshot, true);
-        poll();
-      });
-    };
-    reader.onerror = function(){ toast("无法读取文件"); $("backup-file").value = ""; };
-    reader.readAsText(file);
+        fetchJson("/api/backup/restore?cid=" + encodeURIComponent(partyClientId), {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: rawText,
+        }, 35000).then(function(result){
+          backupState.restoreSubmitting = false;
+          $("backup-file").value = "";
+          if (!result || !result.ok) {
+            var errMsg = (result && result.error) || "请稍后重试";
+            backupState.restoreLocalError = "无法开始恢复：" + errMsg;
+            toast(errMsg);
+          } else if (result.pendingConfirmation && result.message) {
+            toast(result.message);
+          }
+          if (sessionState.snapshot) render(sessionState.snapshot, true);
+          poll();
+        }).catch(function(err){
+          backupState.restoreSubmitting = false;
+          $("backup-file").value = "";
+          var expired = !!(err && err.expired);
+          online(false, expired);
+          backupState.restoreLocalError = expired
+            ? "当前连接已失效，请在" + hostName(sessionState.snapshot) + "重新扫码连接"
+            : "恢复备份请求失败，请检查连接后重试";
+          toast(expired ? "连接已失效，请重新扫码" : "恢复请求失败，请检查连接后重试");
+          if (sessionState.snapshot) render(sessionState.snapshot, true);
+          poll();
+        });
+      };
+      reader.onerror = function(){ toast("无法读取文件"); $("backup-file").value = ""; };
+      reader.readAsText(file);
+    });
   });
   function formatMusicFreeSummary(j: MusicFreeImportSummary){
     if (j && j.message) return j.message;

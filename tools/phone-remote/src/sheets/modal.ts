@@ -310,7 +310,8 @@ export function openSheet(title: string, html: string, kind: string){
   var scrollTop = wasOpen && sheetsState.sheetKind === kind ? $("sheet-body").scrollTop : 0;
   sheetsState.sheetKind = kind || "";
   $("sheet-title").textContent = title;
-  var fixed = kind === "device-pages" || kind === "playback-actions";
+  var fixed = kind === "device-pages" || kind === "playback-actions" || kind === "cloud-sources";
+  $("cloud-sources").hidden = kind !== "cloud-sources";
   $("device-pages").hidden = kind !== "device-pages";
   $("playback-actions").hidden = kind !== "playback-actions";
   $("sheet-body").hidden = fixed;
@@ -732,8 +733,10 @@ export function renderPluginReplacement(s: Pick<RemoteSnapshot, "pluginReplaceme
       ? returnFocus : $("plugin-file-pick");
     safeReturnFocus(repTarget, savedRepScroll);
   }
-  $("plugin-file-pick").disabled = !!s.importBusy || !!replacement;
-  $("import-form").querySelector("button").disabled = !!s.importBusy || !!replacement;
+  var importing = !!s.importBusy || !!replacement || !!$("import-result").dataset.localPending;
+  $("plugin-file-pick").disabled = importing;
+  $("import-submit").disabled = importing;
+  $("file-submit").disabled = importing || !$("plugin-file").value;
 }
 
 export function submitPluginReplacement(action: "replace" | "new" | "cancel", forceSingle?: boolean){
