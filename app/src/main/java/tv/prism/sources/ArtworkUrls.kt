@@ -21,86 +21,61 @@ import java.util.Locale
  *   rewritten asset fails to load.
  */
 internal object ArtworkUrls {
-    private val KUWO_SMALL = Regex("(/star/(?:albumcover|starheads)/)(?:70|120|240|300)(/)", RegexOption.IGNORE_CASE)
-    private val KUWO_LARGE = Regex("(/star/(?:albumcover|starheads)/)(?:500|800|1000)(/)", RegexOption.IGNORE_CASE)
+    enum class Size(val px: Int) { THUMBNAIL(300), PLAYLIST(500), PLAYER(800) }
+
+    private val KUWO_SIZE = Regex("(/star/(?:albumcover|starheads)/)(70|120|240|300|500|800|1000)(/)", RegexOption.IGNORE_CASE)
     private val QQ_SIZE = Regex("(T00[12]R)(90|150|180|300|500|800)x\\2(M000)", RegexOption.IGNORE_CASE)
     private val NETEASE_PARAM = Regex("([?&]param=)(\\d+)y(\\d+)", RegexOption.IGNORE_CASE)
 
     /** Returns an upgraded high-res URL for known thumbnail patterns, or `null` when unchanged. */
-    fun highResOrNull(url: String): String? {
-        val trimmed = url.trim()
-        if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) return null
-        val host = extractHost(trimmed)
-        val upgraded = when {
-            host.endsWith(".kuwo.cn") || host == "kuwo.cn" ->
-                KUWO_SMALL.find(trimmed)?.let { m ->
-                    trimmed.replaceRange(m.range, "${m.groupValues[1]}500${m.groupValues[2]}")
-                } ?: trimmed
-            host == "y.gtimg.cn" || host == "y.qq.com" || host.endsWith(".gtimg.cn") ->
-                QQ_SIZE.find(trimmed)?.let { m ->
-                    val size = m.groupValues[2].toIntOrNull() ?: 800
-                    if (size < 800) trimmed.replaceRange(m.range, "${m.groupValues[1]}800x800${m.groupValues[3]}")
-                    else trimmed
-                } ?: trimmed
-            host.endsWith(".music.126.net") ->
-                NETEASE_PARAM.find(trimmed)?.let { m ->
-                    val w = m.groupValues[2].toIntOrNull()
-                    val h = m.groupValues[3].toIntOrNull()
-                    if (w != null && h != null && maxOf(w, h) < 800) {
-                        trimmed.replaceRange(m.range, "${m.groupValues[1]}800y800")
-                    } else trimmed
-                } ?: trimmed
-            else -> trimmed
-        }
-        return upgraded.takeIf { it != trimmed }
-    }
+    fun highResOrNull(url: String): String? = resizeOrNull(url, Size.PLAYER, upgradeOnly = true)
 
-    /**
-     * Returns a compact server-resized thumbnail URL (and upgrades NetEase `http://` to HTTP/2
-     * `https://`) for grid/list thumbnails (`maxDimensionPx <= 360`), or `null` when unchanged.
-     */
-    fun thumbnailOrNull(url: String, maxDimensionPx: Int = 300): String? {
-        if (maxDimensionPx !in 1..360) return null
+    fun thumbnailOrNull(url: String, maxDimensionPx: Int = 300): String? =
+        if (maxDimensionPx in 1..360) resizeOrNull(url, Size.THUMBNAIL) else null
+
+    /** Phone surfaces request bounded sizes. Native high-res callers keep larger originals. */
+    fun resizeOrNull(url: String, size: Size): String? = resizeOrNull(url, size, upgradeOnly = false)
+
+    private fun resizeOrNull(url: String, size: Size, upgradeOnly: Boolean): String? {
         val trimmed = url.trim()
         if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) return null
         val host = extractHost(trimmed)
-        val downsized = when {
+        val compact = size == Size.THUMBNAIL
+        val px = size.px
+        val resized = when {
+            host.endsWith(".kuwo.cn") || host == "kuwo.cn" -> {
+                val match = KUWO_SIZE.find(trimmed) ?: return null
+                // 500 is the verified Kuwo upgrade for small covers.
+                val target = minOf(px, 500)
+                val current = match.groupValues[2].toInt()
+                if ((compact && current <= target) || (size == Size.PLAYER && current >= target)) return null
+                trimmed.replaceRange(match.groups[2]!!.range, target.toString())
+            }
+            host == "y.gtimg.cn" || host == "y.qq.com" || host.endsWith(".gtimg.cn") -> {
+                val match = QQ_SIZE.find(trimmed) ?: return null
+                val current = match.groupValues[2].toInt()
+                if (current == px || (compact && current < px)) return null
+                trimmed.replaceRange(match.range, "${match.groupValues[1]}${px}x$px${match.groupValues[3]}")
+            }
             host.endsWith(".music.126.net") -> {
-                val httpsUrl = if (trimmed.startsWith("http://", ignoreCase = true)) {
-                    "https://" + trimmed.substring(7)
-                } else {
-                    trimmed
-                }
-                val match = NETEASE_PARAM.find(httpsUrl)
+                val base = if (!upgradeOnly && trimmed.startsWith("http://")) "https://" + trimmed.substring(7) else trimmed
+                val match = NETEASE_PARAM.find(base)
                 if (match != null) {
                     val w = match.groupValues[2].toIntOrNull()
                     val h = match.groupValues[3].toIntOrNull()
-                    if (w != null && h != null && maxOf(w, h) > 360) {
-                        httpsUrl.replaceRange(match.range, "${match.groupValues[1]}300y300")
-                    } else {
-                        httpsUrl
-                    }
+                    if (w == null || h == null || (compact && maxOf(w, h) <= 360) ||
+                        (upgradeOnly && maxOf(w, h) >= px)
+                    ) base else base.replaceRange(match.range, "${match.groupValues[1]}${px}y$px")
                 } else {
-                    val hashIdx = httpsUrl.indexOf('#')
-                    val base = if (hashIdx >= 0) httpsUrl.substring(0, hashIdx) else httpsUrl
-                    val frag = if (hashIdx >= 0) httpsUrl.substring(hashIdx) else ""
-                    val sep = if ('?' in base) "&" else "?"
-                    "${base}${sep}param=300y300$frag"
+                    if (upgradeOnly) return null
+                    val path = base.substringBefore('#')
+                    val sep = if ('?' in path) "&" else "?"
+                    "$path${sep}param=${px}y$px" + base.substring(path.length)
                 }
             }
-            host == "y.gtimg.cn" || host == "y.qq.com" || host.endsWith(".gtimg.cn") ->
-                QQ_SIZE.find(trimmed)?.let { m ->
-                    val size = m.groupValues[2].toIntOrNull() ?: 300
-                    if (size > 300) trimmed.replaceRange(m.range, "${m.groupValues[1]}300x300${m.groupValues[3]}")
-                    else trimmed
-                } ?: trimmed
-            host.endsWith(".kuwo.cn") || host == "kuwo.cn" ->
-                KUWO_LARGE.find(trimmed)?.let { m ->
-                    trimmed.replaceRange(m.range, "${m.groupValues[1]}300${m.groupValues[2]}")
-                } ?: trimmed
-            else -> trimmed
+            else -> return null
         }
-        return downsized.takeIf { it != trimmed }
+        return resized.takeIf { it != trimmed }
     }
 
     private fun extractHost(url: String): String =

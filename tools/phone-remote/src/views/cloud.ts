@@ -1,6 +1,7 @@
 import type { RemoteSnapshot, RemoteSource } from "../api/snapshot";
 import { cloudState, navigationState, sessionState } from "../store/state";
-import { $, artworkUrl, esc, thumbnailImage } from "./dom";
+import { thumbnailImage } from "./artwork";
+import { $, esc } from "./dom";
 import { postFeedAction, type AccountFeedRequest } from "./account-feeds";
 
 export function isCloudCapableSource(item: RemoteSource | null | undefined): boolean {
@@ -106,10 +107,10 @@ export function feedPlaylistRowsMarkup(items, openAttr){
     if (item.artist && item.artist !== countLabel) metaParts.push(item.artist);
     if (item.description && item.description !== countLabel && item.description !== item.artist) metaParts.push(item.description);
     var meta = metaParts.join(" · ");
-    var art = artworkUrl(item.artwork);
+    var art = thumbnailImage(item.artwork, item.artworkFallback);
     return '<button type="button" class="feed-playlist" ' + openAttr + '="' + index + '">'
       + '<span class="feed-playlist-mono' + (art ? ' art-pending' : '') + '" aria-hidden="true"><b>' + esc(playlistMonogram(title)) + '</b>'
-      + thumbnailImage(art)
+      + art
       + '</span>'
       + '<span class="feed-playlist-copy"><b>' + esc(title) + '</b>'
       + (meta ? '<small>' + esc(meta) + '</small>' : '') + '</span>'

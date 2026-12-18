@@ -23,6 +23,7 @@ interface RemoteSearchSong {
   duration: string;
   current: boolean;
   artwork?: string;
+  artworkFallback?: string;
   vip?: boolean;
   mv?: boolean;
   qualityBadge?: string;
@@ -156,6 +157,7 @@ export interface RemoteSnapshot {
   artist: string;
   artwork?: string;
   artworkFallback?: string;
+  artworkAlternates?: string[];
   nextTitle?: string;
   nextArtist?: string;
   nextMode?: string;

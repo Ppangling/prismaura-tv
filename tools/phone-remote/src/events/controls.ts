@@ -3,6 +3,7 @@ import { showMode, showQuality, showQueue, showSongActions, showSources, openShe
 import { showLyricSearch } from "../sheets/lyric-search";
 import { displayedPosition } from "../store/playback-clock";
 import { playbackState, sessionState } from "../store/state";
+import { bindArtworkEvents } from "../views/artwork";
 import { $, toast } from "../views/dom";
 import { canSeek, ratioAt, seekTo, startProgress } from "../views/player";
 import { queuePartyTrack } from "../views/search";
@@ -94,37 +95,7 @@ export function bindControlsEvents() {
   });
   $("queue").addEventListener("click", function(){ showQueue(true); });
   if ($("next-up-bar")) $("next-up-bar").addEventListener("click", function(){ showQueue(true); });
-  var nowCoverImg = $("now-cover-img");
-  if (nowCoverImg){
-    nowCoverImg.addEventListener("load", function(){
-      nowCoverImg.classList.add("loaded");
-      var box = $("now-cover");
-      if (box){
-        box.classList.remove("art-pending");
-        box.classList.add("has-art");
-      }
-    });
-    nowCoverImg.addEventListener("error", function(){
-      var fallbackUrl = nowCoverImg.getAttribute("data-fallback-src") || "";
-      var primaryUrl = nowCoverImg.getAttribute("data-src") || "";
-      if (fallbackUrl && fallbackUrl !== primaryUrl && nowCoverImg.getAttribute("data-fallback-used") !== "1"){
-        nowCoverImg.setAttribute("data-fallback-used", "1");
-        nowCoverImg.classList.remove("loaded");
-        var pendingBox = $("now-cover");
-        if (pendingBox){
-          pendingBox.classList.remove("has-art");
-          pendingBox.classList.add("art-pending");
-        }
-        nowCoverImg.hidden = false;
-        nowCoverImg.setAttribute("src", fallbackUrl);
-        return;
-      }
-      nowCoverImg.classList.remove("loaded");
-      var box = $("now-cover");
-      if (box) box.classList.remove("art-pending", "has-art");
-      nowCoverImg.hidden = true;
-    });
-  }
+  bindArtworkEvents();
   document.addEventListener("keydown", function(event){
     if (event.key === "Tab" || event.key === "ArrowUp" || event.key === "ArrowDown" || event.key === "ArrowLeft" || event.key === "ArrowRight"){
       document.body.setAttribute("data-kbd", "true");
@@ -135,22 +106,6 @@ export function bindControlsEvents() {
   }, true);
   document.addEventListener("touchstart", function(){
     document.body.removeAttribute("data-kbd");
-  }, true);
-  document.addEventListener("load", function(event){
-    var img = event.target as HTMLElement | null;
-    if (img && img.tagName === "IMG" && img.parentElement && (img.parentElement.classList.contains("result-cover") || img.parentElement.classList.contains("feed-playlist-mono"))){
-      img.classList.add("loaded");
-      img.parentElement.classList.remove("art-pending");
-      img.parentElement.classList.add("has-art");
-    }
-  }, true);
-  document.addEventListener("error", function(event){
-    var img = event.target as HTMLElement | null;
-    if (img && img.tagName === "IMG" && img.parentElement && (img.parentElement.classList.contains("result-cover") || img.parentElement.classList.contains("feed-playlist-mono"))){
-      img.classList.remove("loaded");
-      img.parentElement.classList.remove("art-pending", "has-art");
-      img.hidden = true;
-    }
   }, true);
   $("play-options").addEventListener("click", function(){
     openSheet("播放选项", "", "playback-actions");

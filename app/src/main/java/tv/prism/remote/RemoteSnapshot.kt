@@ -6,8 +6,7 @@ import tv.prism.canSearchLyrics
 import tv.prism.library.Song
 import tv.prism.playback.PlaybackPhase
 import tv.prism.playback.audioQualityLabel
-import tv.prism.playback.effectivePlaybackArtwork
-import tv.prism.playback.fallbackPlaybackArtwork
+import tv.prism.playback.playbackArtworkCandidates
 import tv.prism.sources.AccountFeedEntryEligibility
 import tv.prism.sources.ArtworkUrls
 import tv.prism.sources.PlaylistCovers
@@ -22,12 +21,32 @@ import tv.prism.sources.isCredentialKey
 import tv.prism.ui.qualityTagOf
 
 /** Apply the same URL policy as imported covers before exposing plugin metadata to the phone. */
-internal fun remoteThumbnailUrl(rawUrl: String): String {
+private fun validatedArtworkUrl(rawUrl: String): String {
     val trimmed = rawUrl.trim()
     if (trimmed.length !in 1..1024 || trimmed.any { it <= ' ' || it in "\"'<>" }) return ""
-    val url = PlaylistCovers.validUrl(trimmed)
-    if (url.isEmpty()) return ""
-    return ArtworkUrls.thumbnailOrNull(url, 240) ?: url
+    return PlaylistCovers.validUrl(trimmed)
+}
+
+internal fun remoteThumbnailUrl(rawUrl: String): String {
+    val url = validatedArtworkUrl(rawUrl)
+    return ArtworkUrls.thumbnailOrNull(url) ?: url
+}
+
+/** Try each source's resized cover, then its validated original, before switching sources. */
+internal fun JSONObject.putRemoteArtwork(urls: List<String>, size: ArtworkUrls.Size): JSONObject = apply {
+    val candidates = linkedSetOf<String>()
+    for (raw in urls) {
+        val original = validatedArtworkUrl(raw)
+        if (original.isEmpty()) continue
+        ArtworkUrls.resizeOrNull(original, size)?.let { candidates.add(it) }
+        candidates.add(original)
+    }
+    if (candidates.isEmpty() && size == ArtworkUrls.Size.THUMBNAIL) return@apply
+    put("artwork", candidates.firstOrNull().orEmpty())
+    if (candidates.size > 1 || size == ArtworkUrls.Size.PLAYER) {
+        put("artworkFallback", candidates.elementAtOrNull(1).orEmpty())
+    }
+    if (candidates.size > 2) put("artworkAlternates", JSONArray(candidates.drop(2)))
 }
 
 internal class PhoneSnapshotMemo {
@@ -115,10 +134,6 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             mode = mode,
             radioActive = radioActive,
         )
-        val primaryArtwork = remoteThumbnailUrl(effectivePlaybackArtwork(song, stream))
-        val fallbackArtwork = remoteThumbnailUrl(fallbackPlaybackArtwork(song, stream))
-        val resolvedArtwork = primaryArtwork.ifEmpty { fallbackArtwork }
-        val resolvedArtworkFallback = if (primaryArtwork.isEmpty() || fallbackArtwork == primaryArtwork) "" else fallbackArtwork
         json.put("songKey", activeSongKey)
             .put("queueEntryId", activeEntryId)
             .put("partyMode", partyMode)
@@ -139,8 +154,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             .put("mvStatus", mvStatus)
             .put("title", song?.title.orEmpty())
             .put("artist", song?.artist.orEmpty())
-            .put("artwork", resolvedArtwork)
-            .put("artworkFallback", resolvedArtworkFallback)
+            .putRemoteArtwork(playbackArtworkCandidates(song, stream), ArtworkUrls.Size.PLAYER)
             .put("nextTitle", nextSong?.title.orEmpty())
             .put("nextArtist", nextSong?.artist.orEmpty())
             .put("nextMode", if (nextIsRepeatOne) "repeat_one" else "")
@@ -367,14 +381,13 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             val sKey = listOf(System.identityHashCode(songs), songs.size, generation, currentKey, term)
             val cachedSearch = memo?.getSearch(sKey)
             cachedSearch ?: JSONArray(songs.take(200).map { track ->
-                val art = remoteThumbnailUrl(track.artwork)
                 val qBadge = qualityTagOf(track).orEmpty()
                 JSONObject().put("key", track.key).put("title", track.title.take(300))
                     .put("artist", track.artist.take(200)).put("album", track.album.take(200))
                     .put("source", track.sourceLabel.take(120)).put("duration", track.durationLabel)
                     .put("current", track.key == currentKey)
                     .apply {
-                        if (art.isNotEmpty()) put("artwork", art)
+                        putRemoteArtwork(listOf(track.artwork), ArtworkUrls.Size.THUMBNAIL)
                         if (track.isVip) put("vip", true)
                         if (track.hasMv) put("mv", true)
                         if (qBadge.isNotEmpty()) put("qualityBadge", qBadge)

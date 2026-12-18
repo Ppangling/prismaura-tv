@@ -3,7 +3,8 @@ import type { RemoteSnapshot } from "../api/snapshot";
 import { displayedPosition } from "../store/playback-clock";
 import { closeSheet, preferenceChoices, renderPluginReplacement, syncSheet } from "../sheets/modal";
 import { backupState, clock, cloudState, hostName, isPlaybackLoading, modeShort, navigationState, pageLabels, playbackState, preferencesState, qualityName, sessionState, sheetsState, tabNames } from "../store/state";
-import { $, artworkUrl, chip, esc } from "./dom";
+import { renderNowArtwork } from "./artwork";
+import { $, chip, esc } from "./dom";
 import { applyCustomThemeCss, customHueName, normalizeThemeHue } from "./theme";
 import { ensureCloudPlaylistsLoaded, playlistMonogram, renderCloud } from "./cloud";
 import { renderFilters, renderSearchResults } from "./search";
@@ -335,6 +336,7 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
     navPlayerBtn.setAttribute("aria-pressed", String(inPlayerView));
   }
 
+  renderNowArtwork(hasQueue && !s.mvActive ? s : null);
   if (hasQueue){
     var inMv = !!s.mvActive;
     var displayTitle = (inMv && s.mvTitle ? s.mvTitle : s.title) || "未在播放";
@@ -354,68 +356,6 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
     $("mini-queue").setAttribute("aria-label", party ? "点歌队列" : "播放队列");
     var monoEl = $("now-cover-mono");
     if (monoEl) monoEl.textContent = inMv ? "MV" : playlistMonogram(displayTitle);
-    var coverImg = $("now-cover-img");
-    var artUrl = inMv ? "" : artworkUrl(s.artwork);
-    var fallbackArtUrl = inMv ? "" : artworkUrl(s.artworkFallback);
-    if (fallbackArtUrl === artUrl) fallbackArtUrl = "";
-    if (!artUrl && fallbackArtUrl){
-      artUrl = fallbackArtUrl;
-      fallbackArtUrl = "";
-    }
-    if (coverImg){
-      var coverBox = $("now-cover");
-      if (!artUrl){
-        if (coverImg.getAttribute("data-src") || coverImg.getAttribute("data-fallback-src")){
-          coverImg.removeAttribute("data-src");
-          coverImg.removeAttribute("data-fallback-src");
-          coverImg.removeAttribute("data-fallback-used");
-          coverImg.removeAttribute("src");
-        }
-        coverImg.classList.remove("loaded");
-        if (coverBox) coverBox.classList.remove("has-art", "art-pending");
-        coverImg.hidden = true;
-      } else {
-        var prevPrimary = coverImg.getAttribute("data-src") || "";
-        var prevFallback = coverImg.getAttribute("data-fallback-src") || "";
-        if (fallbackArtUrl) coverImg.setAttribute("data-fallback-src", fallbackArtUrl);
-        else coverImg.removeAttribute("data-fallback-src");
-
-        if (prevPrimary !== artUrl){
-          coverImg.removeAttribute("data-fallback-used");
-          coverImg.classList.remove("loaded");
-          if (coverBox){
-            coverBox.classList.remove("has-art");
-            coverBox.classList.add("art-pending");
-          }
-          coverImg.hidden = false;
-          coverImg.setAttribute("data-src", artUrl);
-          coverImg.setAttribute("src", artUrl);
-          if ((coverImg as HTMLImageElement).complete && (coverImg as HTMLImageElement).naturalWidth > 0){
-            coverImg.classList.add("loaded");
-            if (coverBox){
-              coverBox.classList.remove("art-pending");
-              coverBox.classList.add("has-art");
-            }
-          }
-        } else if (fallbackArtUrl && fallbackArtUrl !== prevFallback && coverImg.hidden && !coverImg.classList.contains("loaded")){
-          coverImg.setAttribute("data-fallback-used", "1");
-          coverImg.classList.remove("loaded");
-          if (coverBox){
-            coverBox.classList.remove("has-art");
-            coverBox.classList.add("art-pending");
-          }
-          coverImg.hidden = false;
-          coverImg.setAttribute("src", fallbackArtUrl);
-          if ((coverImg as HTMLImageElement).complete && (coverImg as HTMLImageElement).naturalWidth > 0){
-            coverImg.classList.add("loaded");
-            if (coverBox){
-              coverBox.classList.remove("art-pending");
-              coverBox.classList.add("has-art");
-            }
-          }
-        }
-      }
-    }
     var nextBar = $("next-up-bar");
     if (nextBar){
       var isRepeatOne = s.nextMode === "repeat_one";

@@ -13,6 +13,7 @@ import tv.prism.sources.AccountFeedCacheExpiredException
 import tv.prism.sources.AccountFeedPage
 import tv.prism.sources.AccountFeedType
 import tv.prism.sources.AccountPlaylistItem
+import tv.prism.sources.ArtworkUrls
 import tv.prism.sources.Plugin
 import tv.prism.sources.Plugins
 import tv.prism.sources.SyncResult
@@ -180,7 +181,7 @@ internal class PhoneRemoteCommands(
                         .put("id", item.id)
                         .put("title", item.title)
                         .put("artist", item.artist)
-                        .put("artwork", remoteThumbnailUrl(item.artwork))
+                        .putRemoteArtwork(listOf(item.artwork), ArtworkUrls.Size.PLAYLIST)
                         .put("worksNum", item.worksNum ?: JSONObject.NULL)
                         .put("description", item.description),
                 )
@@ -365,7 +366,7 @@ internal class PhoneRemoteCommands(
                     .put("sheetToken", nextToken)
                     .put("title", title)
                     .put("subtitle", subtitle)
-                    .put("artwork", remoteThumbnailUrl(artwork))
+                    .putRemoteArtwork(listOf(artwork), ArtworkUrls.Size.PLAYLIST)
                     .put("page", sheetPage.page)
                     .put("isEnd", !hasMore)
                     .put("items", trackItemsJson(merged))
@@ -430,7 +431,7 @@ internal class PhoneRemoteCommands(
                 .put("sheetToken", sheetToken)
                 .put("title", title)
                 .put("subtitle", subtitle)
-                .put("artwork", remoteThumbnailUrl(artwork))
+                .putRemoteArtwork(listOf(artwork), ArtworkUrls.Size.PLAYLIST)
                 .put("page", sheetPage.page)
                 .put("isEnd", !hasMore)
                 .put("items", trackItemsJson(songs))

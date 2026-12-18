@@ -10,6 +10,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import tv.prism.catalog.Discovery
+import tv.prism.remote.putRemoteArtwork
 import tv.prism.remote.remoteThumbnailUrl
 import tv.prism.sources.ArtworkUrls
 import tv.prism.ui.discovery.chartSubtitleOf
@@ -69,6 +70,27 @@ class ArtworkUrlsTest {
         assertEquals("2", artworkMonogramInitial("[2022] 年度歌单"))
         assertEquals("S", artworkMonogramInitial("shellvon喜欢的音乐"))
         assertEquals("♪", artworkMonogramInitial("   "))
+    }
+
+    @Test
+    fun remoteArtworkUsesSizedThenOriginalCoversWithoutExposingFilteredUrls() {
+        val qq = "https://y.gtimg.cn/music/photo_new/T002R300x300M000abc.jpg"
+        val netease = "https://p1.music.126.net/abc/123.jpg?v=1"
+        val filtered = listOf("$qq?token=private", "http://127.0.0.1/cover.jpg")
+        val player = JSONObject().putRemoteArtwork(filtered + listOf(qq, netease), ArtworkUrls.Size.PLAYER)
+        assertEquals(qq.replace("300x300", "800x800"), player.getString("artwork"))
+        assertEquals(qq, player.getString("artworkFallback"))
+        assertEquals(JSONArray(listOf("$netease&param=800y800", netease)).toString(), player.getJSONArray("artworkAlternates").toString())
+
+        val tile = JSONObject().putRemoteArtwork(listOf(netease), ArtworkUrls.Size.PLAYLIST)
+        assertEquals("$netease&param=500y500", tile.getString("artwork"))
+        assertEquals(netease, tile.getString("artworkFallback"))
+        val row = JSONObject().putRemoteArtwork(listOf(qq), ArtworkUrls.Size.THUMBNAIL)
+        assertEquals(qq, row.getString("artwork"))
+        assertFalse(row.has("artworkFallback"))
+        assertTrue(JSONObject().putRemoteArtwork(filtered, ArtworkUrls.Size.THUMBNAIL).length() == 0)
+        assertNull(ArtworkUrls.highResOrNull(netease))
+        assertNull(ArtworkUrls.highResOrNull("$netease&param=1200y1200"))
     }
 
     @Test
