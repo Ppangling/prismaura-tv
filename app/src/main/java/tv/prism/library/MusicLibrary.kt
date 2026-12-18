@@ -12,6 +12,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
@@ -611,6 +612,7 @@ object LibraryBackup {
                     else -> Unit
                 }
             }
+            if (name == "search") stripSearchCaches(out)
             preferences.put(name, out)
         }
         val mvPrefs = context.getSharedPreferences(MV_PROGRESS_PREFS, Context.MODE_PRIVATE)
@@ -638,6 +640,29 @@ object LibraryBackup {
             .put("library", library.backupJson())
             .put("plugins", exportedPluginsRoot)
             .put("preferences", preferences)
+    }
+
+    // 只精简导出副本。最近歌手仍需保留音源、头像及插件用于打开详情的扩展字段。
+    private fun stripSearchCaches(search: JSONObject) {
+        search.remove("latency")
+        val raw = search.opt("recent_artists") as? String ?: return
+        val artists = try {
+            JSONArray(raw)
+        } catch (_: JSONException) {
+            return
+        }
+        val descriptions = listOf("description", "intro", "briefDesc", "desc")
+        var changed = false
+        for (i in 0 until artists.length()) {
+            val data = artists.optJSONObject(i)?.optJSONObject("data") ?: continue
+            for (key in descriptions) {
+                if (data.opt(key) is String) {
+                    data.remove(key)
+                    changed = true
+                }
+            }
+        }
+        if (changed) search.put("recent_artists", artists.toString())
     }
 
     private fun stripPluginCredentials(root: JSONObject): JSONObject {
