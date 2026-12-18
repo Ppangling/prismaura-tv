@@ -1,6 +1,7 @@
 package tv.prism.ui.playback
 
 import android.os.Build
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -164,7 +165,7 @@ internal fun rememberPrismPlayerStageMetrics(
     val portraitStack = ultraNarrow && stageH >= 190.dp
     val canTogglePortraitCover = portraitStack && stageH >= 240.dp && showLyricPane && !hasPlaybackStatusStage
     // On mainstream portrait phones (>= ~640dp height, stageH >= 390dp), open directly into the
-    // Room-06.3 centered cover + .phoneTitle layout; on short portrait boxes
+    // centered cover and title layout. On short portrait boxes
     // keep full lyrics first so compact toggling preserves existing behavior.
     val defaultPortraitCoverOnly = canTogglePortraitCover && stageH >= 360.dp
     val effectivePortraitCoverOnly = portraitCoverOnlyOverride ?: defaultPortraitCoverOnly
@@ -359,6 +360,7 @@ internal fun PlayerCoverAndIdentityStage(
     platform: MusicPlatform?,
     lyrics: List<LyricLine> = emptyList(),
     activeLyric: Int = -1,
+    lyricPending: Boolean,
     stageStatus: PlayerStageStatus,
     centeredCover: Boolean,
     portraitStack: Boolean,
@@ -538,10 +540,13 @@ internal fun PlayerCoverAndIdentityStage(
         return
     }
 
-    // 2) Narrow portrait cover centerpiece (Room 06.3 `.phoneCover` + `.phoneTitle` with right-aligned favorite heart).
+    // 2) Portrait cover, track details and inline lyrics.
     if (portraitStack && centeredCover) {
         val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-        val showInlinePreview = onTogglePortraitCover != null && lyrics.isNotEmpty() && availStageHeight >= 400.dp
+        // The first track has no previous lyric pane to toggle while its lyrics load.
+        val previewPending = lyricPending && lyrics.isEmpty()
+        val showInlinePreview = availStageHeight >= 400.dp &&
+            (previewPending || (onTogglePortraitCover != null && lyrics.isNotEmpty()))
         val longPortraitTitle = remember(title) { headlineVisualUnits(title) > 26 }
         val fullPreviewReserve = (if (longPortraitTitle) 224.dp else 196.dp) * fontScale
         val compactPreviewReserve = (if (longPortraitTitle) 182.dp else 156.dp) * fontScale
@@ -682,25 +687,46 @@ internal fun PlayerCoverAndIdentityStage(
                     }
                 }
                 if (showInlinePreview) {
-                    Box(
-                        Modifier
+                    val previewAction = if (onTogglePortraitCover == null) Modifier else Modifier
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                            contentDescription = "查看歌词"
+                            onClick(label = "查看歌词") { currentToggleCover?.invoke(); true }
+                        }
+                        .pointerTapWithPress { currentToggleCover?.invoke() }
+                    val animatePreview = motion && !occluded && tier != AuraVisualTier.Lite
+                    Crossfade(
+                        targetState = previewPending,
+                        modifier = Modifier
                             .fillMaxWidth()
                             .focusProperties { canFocus = false }
                             .clip(RoundedCornerShape(12.dp))
-                            .semantics(mergeDescendants = true) {
-                                role = Role.Button
-                                contentDescription = "查看歌词"
-                                onClick(label = "查看歌词") { currentToggleCover?.invoke(); true }
-                            }
-                            .pointerTapWithPress { currentToggleCover?.invoke() }
+                            .then(previewAction)
                             .padding(vertical = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        PortraitLyricPreview(
-                            lyrics = lyrics,
-                            active = activeLyric,
-                            compactSingleLine = compactLyricPreview,
-                        )
+                        animationSpec = tween(if (animatePreview && !previewPending) 220 else 0),
+                        label = "portrait lyric preview",
+                    ) { loading ->
+                        if (loading) {
+                            // Match the single line or the three text baselines in PortraitLyricPreview.
+                            val previewHeight = with(LocalDensity.current) {
+                                if (compactLyricPreview) 24.sp.toDp() + 4.dp
+                                else 19.sp.toDp() * 2 + 26.sp.toDp() + 12.dp
+                            }
+                            Box(Modifier.fillMaxWidth().height(previewHeight), contentAlignment = Alignment.Center) {
+                                PrismLoadingSkeleton(
+                                    "歌词加载中",
+                                    animate = animatePreview,
+                                    singleLine = compactLyricPreview,
+                                    lineGap = 12.dp,
+                                )
+                            }
+                        } else {
+                            PortraitLyricPreview(
+                                lyrics = lyrics,
+                                active = activeLyric,
+                                compactSingleLine = compactLyricPreview,
+                            )
+                        }
                     }
                 }
             }

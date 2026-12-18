@@ -728,6 +728,77 @@ class GalleryAndBreathingExperienceTest {
         assertEquals("Second focus-loss BACK must not be eaten", 2, backCount.get())
     }
 
+    @androidx.compose.runtime.Composable
+    private fun PortraitPlayerSample(lyricSong: Song, sampleLyrics: List<LyricLine>, status: LyricStatus) {
+        PrismPlayer(
+            song = lyricSong,
+            lyrics = if (status == LyricStatus.Ready) sampleLyrics else emptyList(),
+            lyricStatus = status,
+            position = { 30_000L },
+            duration = 258_000L,
+            playing = true,
+            playMode = PlaybackMode.SEQUENTIAL,
+            favorite = true,
+            quality = "lossless",
+            playingQuality = "lossless",
+            queueIndex = 0,
+            queueSize = 3,
+            phase = PlaybackPhase.Ready,
+            playbackDetail = "",
+            streamFormat = "FLAC · 44.1 kHz · 920 kbps",
+            streamSeekable = true,
+            hasMv = false,
+            readPosition = { 30_000L },
+            onScreenOff = {},
+            onBack = {},
+            onPlay = {},
+            onPrevious = {},
+            onNext = {},
+            onShuffle = {},
+            onFavorite = {},
+            onQueue = {},
+            onMv = {},
+            onSeek = {},
+            onSongMenu = { _, _ -> },
+            galleryStyle = "vinyl",
+        )
+    }
+
+    @Test
+    fun portraitCoverReservesLyricsWhileLoading() = runBlocking<Unit> {
+        val activity = startIsolated()
+        await("appReady") { true.takeIf { activity.appReady } }
+        val song = Song("local", JSONObject().put("id", "preview").put("title", "预览测试"), "本地音乐")
+        val status = mutableStateOf<LyricStatus>(LyricStatus.Loading)
+        val lines = listOf(LyricLine(0L, "第一句"), LyricLine(31_000L, "下一句"))
+        instrumentation.runOnMainSync {
+            activity.setContent {
+                CompositionLocalProvider(
+                    LocalDensity provides Density(1f),
+                    LocalDeviceProfile provides DeviceProfile(isTv = false, touchFirst = true, isHandset = true),
+                    LocalPrismColors provides prismColors("porcelain"),
+                ) {
+                    MaterialTheme {
+                        Box(Modifier.size(390.dp, 800.dp)) { PortraitPlayerSample(song, lines, status.value) }
+                    }
+                }
+            }
+        }
+        label("歌词加载中")
+        val before = Rect().also(label("预览测试")::getBoundsInScreen)
+        instrumentation.runOnMainSync { status.value = LyricStatus.Ready }
+        label("第一句")
+        await("lyric skeleton dismissed") { true.takeIf { nodes().none { it.contentDescription == "歌词加载中" } } }
+        val after = Rect().also(label("预览测试")::getBoundsInScreen)
+        assertTrue("Title moved during lyric loading: $before / $after", abs(before.top - after.top) <= 2)
+        instrumentation.runOnMainSync { status.value = LyricStatus.Loading }
+        label("歌词加载中")
+        instrumentation.runOnMainSync { status.value = LyricStatus.Empty("暂无歌词") }
+        await("empty lyrics release preview") {
+            Unit.takeIf { nodes().none { it.contentDescription == "歌词加载中" || it.contentDescription == "查看歌词" } }
+        }
+    }
+
     @Test
     fun carNarrowUltraWideAndTouchFullVisualLayoutsStayCompleteAndActionable() = runBlocking<Unit> {
         val activity = startIsolated()
@@ -1165,38 +1236,7 @@ class GalleryAndBreathingExperienceTest {
                                     )
                                 }
                                 Box(Modifier.size(376.dp, 540.dp)) {
-                                    PrismPlayer(
-                                        song = lyricSong,
-                                        lyrics = sampleLyrics,
-                                        lyricStatus = LyricStatus.Ready,
-                                        position = { 30_000L },
-                                        duration = 258_000L,
-                                        playing = true,
-                                        playMode = PlaybackMode.SEQUENTIAL,
-                                        favorite = true,
-                                        quality = "lossless",
-                                        playingQuality = "lossless",
-                                        queueIndex = 0,
-                                        queueSize = 3,
-                                        phase = PlaybackPhase.Ready,
-                                        playbackDetail = "",
-                                        streamFormat = "FLAC · 44.1 kHz · 920 kbps",
-                                        streamSeekable = true,
-                                        hasMv = false,
-                                        readPosition = { 30_000L },
-                                        onScreenOff = {},
-                                        onBack = {},
-                                        onPlay = {},
-                                        onPrevious = {},
-                                        onNext = {},
-                                        onShuffle = {},
-                                        onFavorite = {},
-                                        onQueue = {},
-                                        onMv = {},
-                                        onSeek = {},
-                                        onSongMenu = { _, _ -> },
-                                        galleryStyle = "vinyl",
-                                    )
+                                    PortraitPlayerSample(lyricSong, sampleLyrics, LyricStatus.Ready)
                                 }
                             }
                         }

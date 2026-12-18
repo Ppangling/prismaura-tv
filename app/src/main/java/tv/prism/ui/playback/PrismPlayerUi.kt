@@ -778,6 +778,7 @@ internal fun PrismPlayer(
                 platform = sourceSong?.platform,
                 lyrics = lyrics,
                 activeLyric = active,
+                lyricPending = lyricPending,
                 stageStatus = stageStatus,
                 centeredCover = metrics.centeredCover,
                 portraitStack = metrics.portraitStack,

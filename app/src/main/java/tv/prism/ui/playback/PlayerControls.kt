@@ -938,7 +938,12 @@ internal fun PlaybackMenuStepArrow(
 }
 
 @Composable
-internal fun PrismLoadingSkeleton(label: String, animate: Boolean = LocalAuraMotion.current) {
+internal fun PrismLoadingSkeleton(
+    label: String,
+    animate: Boolean = LocalAuraMotion.current,
+    singleLine: Boolean = false,
+    lineGap: Dp = 22.dp,
+) {
     val c = LocalPrismColors.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val phase = remember { Animatable(0f) }
@@ -953,9 +958,10 @@ internal fun PrismLoadingSkeleton(label: String, animate: Boolean = LocalAuraMot
     }
     Column(
         Modifier.widthIn(max = 340.dp).fillMaxWidth(.8f).semantics { contentDescription = label },
-        verticalArrangement = Arrangement.spacedBy(22.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(lineGap), horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        listOf(.72f, .92f, .54f).forEach { width ->
+        val widths = if (singleLine) listOf(.72f) else listOf(.72f, .92f, .54f)
+        widths.forEach { width ->
             Box(Modifier.fillMaxWidth(width).height(14.dp).clip(RoundedCornerShape(7.dp))
                 .background(c.foreground.copy(alpha = .075f))) {
                 if (animate) Box(Modifier.fillMaxSize().graphicsLayer {
