@@ -32,7 +32,12 @@
           </div>
           <div class="now-head">
             <div class="now-head-copy">
-              <h2 id="title"></h2>
+              <div class="now-title">
+                <button type="button" id="title-toggle" aria-controls="title" aria-expanded="false" aria-label="展开完整标题" hidden>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                </button>
+                <h2 id="title"></h2>
+              </div>
               <p class="artist">
                 <span class="eq" id="eq" aria-hidden="true"><i></i><i></i><i></i></span>
                 <span id="eyebrow"></span><span id="artist"></span><span id="track-source"></span>

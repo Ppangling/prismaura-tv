@@ -5,10 +5,15 @@ import { displayedPosition } from "../store/playback-clock";
 import { playbackState, searchState, sessionState } from "../store/state";
 import { bindArtworkEvents } from "../views/artwork";
 import { $, toast, confirmAction } from "../views/dom";
-import { canSeek, ratioAt, seekTo, startProgress } from "../views/player";
+import { canSeek, measureTitle, ratioAt, seekTo, setTitleExpanded, startProgress } from "../views/player";
 import { changeSearchFilters, queuePartyTrack, submitSearch } from "../views/search";
 
 export function bindControlsEvents() {
+  $("title-toggle").addEventListener("click", function(){
+    setTitleExpanded(this.getAttribute("aria-expanded") !== "true");
+  });
+  window.addEventListener("resize", measureTitle);
+
   $("party-queue-list").addEventListener("click", function(event){
     var target = event.target as Element;
     var del = target.closest<HTMLButtonElement>("[data-party-remove-index]");

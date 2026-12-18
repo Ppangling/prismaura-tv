@@ -44,6 +44,22 @@ function triggerFavAnimation(favorited: boolean, s: RemoteSnapshot){
   }, favorited ? 520 : 320);
 }
 
+export function setTitleExpanded(expanded: boolean){
+  var toggle = $("title-toggle");
+  toggle.setAttribute("aria-expanded", String(expanded));
+  toggle.setAttribute("aria-label", expanded ? "收起标题" : "展开完整标题");
+}
+
+export function measureTitle(){
+  var title = $("title");
+  if (!title.clientWidth) return;
+  var toggle = $("title-toggle");
+  // 按未给箭头留白的完整宽度判断，避免横屏后本来能放下的标题仍被截断。
+  toggle.hidden = true;
+  toggle.hidden = title.scrollHeight <= 2 * parseFloat(getComputedStyle(title).lineHeight) + 1;
+  if (toggle.hidden) setTitleExpanded(false);
+}
+
 function syncMiniPlayer(){
   var s = sessionState.snapshot;
   $("mini").hidden = navigationState.tab === "play" || !s || (!s.queueSize && !s.mvActive);
@@ -72,6 +88,7 @@ export function showTab(name: string){
     $("tab-" + tabNames[i]).setAttribute("aria-selected", on ? "true" : "false");
     $("tab-" + tabNames[i]).tabIndex = on ? 0 : -1;
   }
+  if (changed && name === "play") requestAnimationFrame(measureTitle);
   if (changed) main.scrollTop = navigationState.tabScroll[name] || 0;
   startProgress();
   if (name === "cloud" && cloudState.cloudReadyAvailable) ensureCloudPlaylistsLoaded(false);
@@ -186,6 +203,9 @@ function applyHostLabels(s: RemoteSnapshot){
 }
 
 export function render(s: RemoteSnapshot, localOnly?: boolean){
+  var previous = sessionState.snapshot;
+  var titleChanged = !previous || previous.songKey !== s.songKey ||
+    previous.queueEntryId !== s.queueEntryId || previous.mvActive !== s.mvActive;
   if (sessionState.snapshot && sessionState.snapshot.songKey !== s.songKey){
     playbackState.dragging = false;
     playbackState.pendingSeek = null;
@@ -346,8 +366,12 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
     var displayTitle = (inMv && s.mvTitle ? s.mvTitle : s.title) || "未在播放";
     $("eyebrow").textContent = inMv ? (s.mvStatus || "正在观看 MV") : (s.playbackMessage || (s.playing ? "正在播放" : "已暂停"));
     $("eq").classList.toggle("on", !!s.advancing);
-    $("title").textContent = displayTitle;
-    $("title").title = displayTitle;
+    if (titleChanged || $("title").textContent !== displayTitle){
+      $("title").textContent = displayTitle;
+      $("title").title = displayTitle;
+      setTitleExpanded(false);
+      requestAnimationFrame(measureTitle);
+    }
     var artist = (inMv ? s.mvArtist : s.artist) || "";
     $("artist").textContent = artist;
     $("track-source").textContent = inMv ? "" : s.source || "";
