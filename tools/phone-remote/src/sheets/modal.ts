@@ -180,7 +180,7 @@ export function showSourcePlatformSheet(id: string){
     + choices.map(function(choice){
       var on = String(choice.id || "") === current;
       return '<button type="button" class="sheet-option' + (on ? ' on' : '') + '" data-src-platform-opt="' + esc(choice.id || "") + '" aria-pressed="' + on + '">'
-        + '<span>' + esc(choice.label || "自动识别") + '</span>' + (on ? tick : '') + '</button>';
+        + platformIcon(choice.platformIcon) + '<span>' + esc(choice.choiceLabel || choice.label || "自动识别") + '</span>' + (on ? tick : '') + '</button>';
     }).join("");
   openSheet(source.name + " · 平台归属", html, "sourcePlatform");
 }

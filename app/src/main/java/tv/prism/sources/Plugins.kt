@@ -106,8 +106,11 @@ data class Plugin(
        the identity users recognise; anything unknown is at least made readable. */
     val displayName: String get() {
         val detected = platform
-        if (detected != MusicPlatform.OTHER && detected != MusicPlatform.AGGREGATE) return detected.label
-        val title = if (detected == MusicPlatform.AGGREGATE) metadata.optString("name").ifBlank { name } else name
+        val title = when (detected) {
+            MusicPlatform.AGGREGATE, MusicPlatform.SUBSONIC -> metadata.optString("name").ifBlank { name }
+            MusicPlatform.OTHER -> name
+            else -> return detected.label
+        }
         return title.replace('_', ' ').replace('-', ' ').replace(Regex("\\s+"), " ").trim().ifBlank { "未命名音源" }
     }
 }

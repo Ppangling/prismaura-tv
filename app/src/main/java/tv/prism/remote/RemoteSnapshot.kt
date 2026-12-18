@@ -336,7 +336,11 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
                         tv.prism.sources.MusicPlatform.OTHER,
                     )
                 }
-                .forEach { p -> put(JSONObject().put("id", p.id).put("label", p.label)) }
+                .forEach { p ->
+                    put(JSONObject().put("id", p.id).put("label", p.label).putPlatformIcon(p).apply {
+                        if (p.choiceLabel != p.label) put("choiceLabel", p.choiceLabel)
+                    })
+                }
         }
         json.put("maxPluginBytes", Plugins.MAX_SCRIPT)
             .put("maxManifestBytes", Plugins.MAX_MANIFEST)

@@ -94,7 +94,13 @@ data class Song(
         return tv.prism.sources.SourcePlatforms.get(pluginId)
             ?: (cachedSourceNamePlatform ?: MusicPlatform.identify(sourceName).also { cachedSourceNamePlatform = it })
     }
-    val sourceLabel get() = if (platform != MusicPlatform.OTHER) platform.label else sourceName.ifBlank { data.optString("platform").ifBlank { data.optString("source").ifBlank { "未知音源" } } }
+    val sourceLabel get() = when (val detected = platform) {
+        MusicPlatform.OTHER, MusicPlatform.SUBSONIC -> sourceName
+            .ifBlank { data.optString("platform") }
+            .ifBlank { data.optString("source") }
+            .ifBlank { if (detected == MusicPlatform.OTHER) "未知音源" else detected.label }
+        else -> detected.label
+    }
     internal val baseKey: String get() = cachedBaseKey ?: "$pluginId:${itemIdentity(data, data.toString())}".also { cachedBaseKey = it }
     val key: String get() = cachedKey ?: formatItemKey(baseKey, legacyDisambiguator).also { cachedKey = it }
     /* MusicFree's IMusicItem.duration is seconds. A few plugins hand back milliseconds

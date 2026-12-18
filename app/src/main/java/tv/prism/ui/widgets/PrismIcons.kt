@@ -45,6 +45,7 @@ private data class PlatformBadgeSpec(
 )
 
 private fun platformBadgeSpec(platform: MusicPlatform): PlatformBadgeSpec = when (platform) {
+    MusicPlatform.SUBSONIC -> PlatformBadgeSpec(Color.White, 1f)
     MusicPlatform.NETEASE -> PlatformBadgeSpec(Color(0xFFD43C33), .70f)
     MusicPlatform.BILIBILI -> PlatformBadgeSpec(Color(0xFF00A1D6), .70f)
     MusicPlatform.SPOTIFY -> PlatformBadgeSpec(Color(0xFF0D1110), .94f)

@@ -43,7 +43,7 @@ object SourcePlatforms {
 }
 
 /** IDs from MusicFree items, common aliases, and source URLs map to a single display identity. */
-enum class MusicPlatform(val id: String, val label: String, val icon: Int?) {
+enum class MusicPlatform(val id: String, val label: String, val icon: Int?, val choiceLabel: String = label) {
     QQ("qqmusic", "QQ音乐", R.drawable.platform_qqmusic),
     NETEASE("netease", "网易云音乐", R.drawable.platform_netease),
     KUGOU("kugou", "酷狗音乐", R.drawable.platform_kugou),
@@ -64,13 +64,15 @@ enum class MusicPlatform(val id: String, val label: String, val icon: Int?) {
     STREETVOICE("streetvoice", "StreetVoice", R.drawable.platform_streetvoice),
     MISSEVAN("missevan", "猫耳FM", R.drawable.platform_missevan),
     QINGTING("qingting", "蜻蜓FM", R.drawable.platform_qingting),
+    SUBSONIC("subsonic", "OpenSubsonic", R.drawable.platform_subsonic, "OpenSubsonic / Navidrome"),
     AGGREGATE("aggregate", "聚合音源", null),
     LOCAL("local", "本地音乐", null),
     CUSTOM("custom", "自建歌单", null),
     OTHER("other", "其他音源", null);
 
+    // Independent Subsonic servers share an icon, not a catalog or playlist IDs.
     val isConcreteService: Boolean
-        get() = this != AGGREGATE && this != LOCAL && this != CUSTOM && this != OTHER
+        get() = this != SUBSONIC && this != AGGREGATE && this != LOCAL && this != CUSTOM && this != OTHER
 
     companion object {
         fun identify(vararg values: String): MusicPlatform {
@@ -99,6 +101,7 @@ enum class MusicPlatform(val id: String, val label: String, val icon: Int?) {
                     "streetvoice", "street voice", "街声", "街聲" -> STREETVOICE
                     "missevan", "maoer", "猫耳", "猫耳fm", "m站" -> MISSEVAN
                     "qingting", "qingtingfm", "蜻蜓", "蜻蜓fm" -> QINGTING
+                    "subsonic", "opensubsonic", "navidrome" -> SUBSONIC
                     "agg", "aggregate", "aggregator", "聚合", "聚合音源" -> AGGREGATE
                     "local", "本地", "本地音乐" -> LOCAL
                     "custom" -> CUSTOM

@@ -2,6 +2,12 @@ Brand artwork used solely to identify the corresponding audio source.
 These assets are not relicensed as MIT. Brand names and trademarks remain
 with their respective owners; their display does not imply endorsement.
 
+OpenSubsonic
+Resource: res/drawable/platform_subsonic.xml
+Source: https://github.com/opensubsonic/opensubsonic.github.io/blob/main/assets/icons/logo.svg
+Converted the SVG path and transform to Android VectorDrawable.
+Apache License 2.0, see OPENSUBSONIC_LICENSE.txt.
+
 Apple Music (Apple Inc.)
 Resource: res/drawable/platform_applemusic.xml
 Source: https://commons.wikimedia.org/wiki/File:Apple_Music_icon.svg

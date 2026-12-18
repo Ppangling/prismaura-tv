@@ -581,6 +581,7 @@ internal fun PluginConfig(
                                 right = resetFocus
                             }
                             .rememberFocus(memory),
+                        compact = viewport.isLargeFont && currentPlatform == MusicPlatform.SUBSONIC,
                         leading = {
                             if (currentPlatform == null) Glyph("compass", Modifier.size(18.dp), c.accent)
                             else PlatformIcon(currentPlatform, Modifier.size(18.dp))
@@ -591,7 +592,8 @@ internal fun PluginConfig(
                         ChoicePopup(
                             platforms,
                             platforms.indexOf(SourcePlatforms.get(plugin.id)),
-                            label = { it?.label ?: "自动识别" },
+                            label = { it?.choiceLabel ?: "自动识别" },
+                            labelMaxLines = 2,
                             onDismiss = { closePlatforms() },
                             onSelect = {
                                 closePlatforms()

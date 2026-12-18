@@ -58,6 +58,7 @@ internal fun <T> ChoicePopup(
     anchor: Rect = Rect.Zero,
     showMissingSelectionHint: Boolean = true,
     title: String = "",
+    labelMaxLines: Int = 1,
 ) {
     val c = LocalPrismColors.current
     val currentDismiss by rememberUpdatedState(onDismiss)
@@ -334,7 +335,7 @@ internal fun <T> ChoicePopup(
                                             fontSize = 14.5.sp,
                                             fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium,
                                             lineHeight = 19.sp,
-                                            maxLines = 1,
+                                            maxLines = labelMaxLines,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         description?.let {
