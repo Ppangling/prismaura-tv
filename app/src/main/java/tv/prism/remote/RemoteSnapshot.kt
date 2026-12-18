@@ -3,16 +3,20 @@ package tv.prism.remote
 import org.json.JSONArray
 import org.json.JSONObject
 import tv.prism.canSearchLyrics
+import tv.prism.catalog.SearchEntity
+import tv.prism.library.SavedSubject
 import tv.prism.library.Song
 import tv.prism.playback.PlaybackPhase
 import tv.prism.playback.audioQualityLabel
 import tv.prism.playback.playbackArtworkCandidates
 import tv.prism.sources.AccountFeedEntryEligibility
 import tv.prism.sources.ArtworkUrls
+import tv.prism.sources.MusicPlatform
 import tv.prism.sources.PlaylistCovers
 import tv.prism.sources.Plugin
 import tv.prism.sources.PluginReplacement
 import tv.prism.sources.Plugins
+import tv.prism.sources.SourcePlatforms
 import tv.prism.sources.accountFeedEligibility
 import tv.prism.sources.accountFeedSessionRevision
 import tv.prism.sources.accountFeedStateVersion
@@ -27,13 +31,11 @@ private fun validatedArtworkUrl(rawUrl: String): String {
     return PlaylistCovers.validUrl(trimmed)
 }
 
-internal fun remoteThumbnailUrl(rawUrl: String): String {
-    val url = validatedArtworkUrl(rawUrl)
-    return ArtworkUrls.thumbnailOrNull(url) ?: url
-}
+internal fun remoteThumbnailUrl(rawUrl: String): String =
+    remoteArtworkCandidates(listOf(rawUrl), ArtworkUrls.Size.THUMBNAIL).firstOrNull().orEmpty()
 
 /** Try each source's resized cover, then its validated original, before switching sources. */
-internal fun JSONObject.putRemoteArtwork(urls: List<String>, size: ArtworkUrls.Size): JSONObject = apply {
+private fun remoteArtworkCandidates(urls: List<String>, size: ArtworkUrls.Size): Set<String> {
     val candidates = linkedSetOf<String>()
     for (raw in urls) {
         val original = validatedArtworkUrl(raw)
@@ -41,12 +43,21 @@ internal fun JSONObject.putRemoteArtwork(urls: List<String>, size: ArtworkUrls.S
         ArtworkUrls.resizeOrNull(original, size)?.let { candidates.add(it) }
         candidates.add(original)
     }
+    return candidates
+}
+
+internal fun JSONObject.putRemoteArtwork(urls: List<String>, size: ArtworkUrls.Size): JSONObject = apply {
+    val candidates = remoteArtworkCandidates(urls, size)
     if (candidates.isEmpty() && size == ArtworkUrls.Size.THUMBNAIL) return@apply
     put("artwork", candidates.firstOrNull().orEmpty())
     if (candidates.size > 1 || size == ArtworkUrls.Size.PLAYER) {
         put("artworkFallback", candidates.elementAtOrNull(1).orEmpty())
     }
     if (candidates.size > 2) put("artworkAlternates", JSONArray(candidates.drop(2)))
+}
+
+private fun JSONObject.putPlatformIcon(platform: MusicPlatform?): JSONObject = apply {
+    if (platform?.icon != null) put("platformIcon", platform.id)
 }
 
 internal class PhoneSnapshotMemo {
@@ -116,6 +127,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
                 val requester = partyRequesters[partyKey].orEmpty()
                 val ownerClient = partyRequesterClients[partyKey].orEmpty()
                 built.put(JSONObject().put("title", item.title).put("artist", item.artist).put("index", index)
+                    .putRemoteArtwork(listOf(item.artwork), ArtworkUrls.Size.THUMBNAIL)
                     .put("position", start + relative).put("key", item.key)
                     .apply {
                         if (entryId.isNotEmpty()) put("entryId", entryId)
@@ -159,6 +171,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             .put("nextArtist", nextSong?.artist.orEmpty())
             .put("nextMode", if (nextIsRepeatOne) "repeat_one" else "")
             .put("source", stream?.sourceLabel.orEmpty())
+            .putPlatformIcon(stream?.platform)
             .put("playing", playing)
             .put("position", position)
             .put("duration", duration)
@@ -255,7 +268,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             }))
             return
         }
-        val platformOverrides = state.plugins.map { tv.prism.sources.SourcePlatforms.get(it.id)?.id.orEmpty() }
+        val platformOverrides = SourcePlatforms.snapshot()
         val srcMemoKey = listOf(
             state,
             plugins.accountFeedStateVersion().value,
@@ -274,8 +287,9 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
                 val feedEligibility = plugins.accountFeedEligibility(plugin, cachedAccount)
                 val capabilityLabels = capabilities.labels + if (supportsAccountInfo) listOf("账号信息") else emptyList()
                 val health = if (plugin.enabled) healthById[plugin.id] else null
-                val platformOverride = tv.prism.sources.SourcePlatforms.get(plugin.id)
+                val platformOverride = platformOverrides[plugin.id]
                 JSONObject().put("id", plugin.id).put("name", plugin.displayName)
+                    .putPlatformIcon(plugin.platform)
                     .put("supportsRecommendations", capabilities.recommendations)
                     .put("supportsCharts", capabilities.charts)
                     .put("supportsLyricSearch", plugin.canSearchLyrics())
@@ -371,7 +385,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
 
     fun search(
         type: String, term: String, generation: Int, running: Boolean, hasMore: Boolean,
-        songs: List<Song>, entityCount: Int, currentKey: String?, choices: List<Pair<String, String>>,
+        songs: List<Song>, entities: List<SearchEntity>, currentKey: String?, choices: List<Pair<String, String>>,
         sources: Set<String>,
         error: String = "",
         hot: Map<String, List<tv.prism.catalog.SearchSuggestion>> = emptyMap(),
@@ -381,16 +395,27 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
                 put(type, JSONArray(items.map { JSONObject().put("title", it.title).put("keyword", it.keyword) }))
             }
         })
-        val resultsArray = if (type != "music") {
-            JSONArray()
+        val music = type == "music"
+        val rows = if (music) songs else entities
+        val sKey = listOf(type, System.identityHashCode(rows), rows.size, generation, currentKey, term, SourcePlatforms.snapshot())
+        val resultsArray = memo?.getSearch(sKey) ?: (if (!music) {
+            JSONArray(entities.take(200).map { entry ->
+                val subject = SavedSubject(entry.pluginId, type, entry.data, entry.sourceName)
+                val creator = sequenceOf("artist", "author", "creator")
+                    .mapNotNull { entry.data.opt(it) as? String }.firstOrNull { it.isNotBlank() }
+                JSONObject().put("key", subject.key).put("pluginId", entry.pluginId)
+                    .put("title", subject.title.take(300)).put("artist", creator.orEmpty().take(200))
+                    .put("source", entry.sourceName.take(120))
+                    .putPlatformIcon(MusicPlatform.forSong(entry.pluginId, entry.sourceName, entry.data))
+                    .putRemoteArtwork(listOf(subject.artwork), ArtworkUrls.Size.THUMBNAIL)
+            })
         } else {
-            val sKey = listOf(System.identityHashCode(songs), songs.size, generation, currentKey, term)
-            val cachedSearch = memo?.getSearch(sKey)
-            cachedSearch ?: JSONArray(songs.take(200).map { track ->
+            JSONArray(songs.take(200).map { track ->
                 val qBadge = qualityTagOf(track).orEmpty()
                 JSONObject().put("key", track.key).put("title", track.title.take(300))
                     .put("artist", track.artist.take(200)).put("album", track.album.take(200))
                     .put("source", track.sourceLabel.take(120)).put("duration", track.durationLabel)
+                    .putPlatformIcon(track.platform)
                     .put("current", track.key == currentKey)
                     .apply {
                         putRemoteArtwork(listOf(track.artwork), ArtworkUrls.Size.THUMBNAIL)
@@ -398,18 +423,17 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
                         if (track.hasMv) put("mv", true)
                         if (qBadge.isNotEmpty()) put("qualityBadge", qBadge)
                     }
-            }).also { built ->
-                memo?.putSearch(sKey, built)
-            }
-        }
+            })
+        }).also { memo?.putSearch(sKey, it) }
         json.put("searchType", type)
             .put("searchTerm", term)
             .put("searchGeneration", generation)
             .put("searchBusy", running)
             .put("searchHasMore", hasMore)
             .put("searchError", error)
-            .put("searchResultCount", if (type == "music") songs.size else entityCount)
-            .put("searchResults", resultsArray)
+            .put("searchResultCount", rows.size)
+            .put("searchResults", if (music) resultsArray else JSONArray())
+            .apply { if (!music) put("searchEntities", resultsArray) }
             .put("searchTypeOptions", JSONArray(choices.map { (id, label) ->
                 JSONObject().put("id", id).put("label", label)
             }))

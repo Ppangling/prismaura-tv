@@ -1,6 +1,6 @@
 import type { RemoteSnapshot, RemoteSource } from "../api/snapshot";
 import { cloudState, navigationState, sessionState } from "../store/state";
-import { thumbnailImage } from "./artwork";
+import { playlistMonogram, thumbnailImage } from "./artwork";
 import { $, esc } from "./dom";
 import { postFeedAction, type AccountFeedRequest } from "./account-feeds";
 
@@ -85,16 +85,6 @@ export function cloudEntryFor(sourceId: string, accountFingerprint?: string){
     };
   }
   return cloudState.cloudPlaylists[sourceId];
-}
-export function playlistMonogram(title: string){
-  var clean = String(title || "").replace(/^[\s\[【(（《"'#「『]+/, "");
-  if (!clean) return "♪";
-  var ch = clean.charAt(0);
-  var code = clean.charCodeAt(0);
-  if (code >= 0xD800 && code <= 0xDBFF) return "♪";
-  if ((ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z")) return ch.toUpperCase();
-  if ((ch >= "0" && ch <= "9") || code > 127) return ch;
-  return "♪";
 }
 export function feedPlaylistRowsMarkup(items, openAttr){
   var chev = '<svg class="feed-playlist-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';

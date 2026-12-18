@@ -2,6 +2,7 @@ import type { RemoteAccountInfo, RemoteSource } from "../api/snapshot";
 import { openSourceConfig, showSourceDetail } from "../sheets/modal";
 import { navigationState, sessionState, sourcesState } from "../store/state";
 import { $, esc } from "./dom";
+import { platformIcon } from "./artwork";
 import { showTab } from "./player";
 
 export function jumpToSourceSettings(sourceId: string){
@@ -99,7 +100,7 @@ export function renderSources(list: RemoteSource[]){
   if (sourcesState.openConfig || sourcesState.sourceDragging) return;
   var batchKey = sourcesState.batchMode ? ("batch:" + list.map(function(s){ return sourcesState.batchSelected[s.id] ? s.id : ""; }).join(",")) : "normal";
   var signature = batchKey + "|" + JSON.stringify(list.map(function(s){
-    return [s.id, s.name, s.author, s.enabled, s.version, s.canUpdate, s.pinnedVersion, s.canPinVersion, s.canRemove, s.supportsSearch, s.supportsAccountInfo, s.supportsUserPlaylists, s.supportsDailyRecommend, s.supportsPersonalRadar, s.accountFeedReady, s.accountFeedNeedsLogin, s.accountInfo, s.capabilities, s.healthStatus, s.healthLabel, (s.fields || []).length];
+    return [s.id, s.name, s.platformIcon, s.author, s.enabled, s.version, s.canUpdate, s.pinnedVersion, s.canPinVersion, s.canRemove, s.supportsSearch, s.supportsAccountInfo, s.supportsUserPlaylists, s.supportsDailyRecommend, s.supportsPersonalRadar, s.accountFeedReady, s.accountFeedNeedsLogin, s.accountInfo, s.capabilities, s.healthStatus, s.healthLabel, (s.fields || []).length];
   }));
   if (signature === sourcesState.sourcesSignature) return;
   sourcesState.sourcesSignature = signature;
@@ -155,6 +156,7 @@ function compactAccountBadge(s: RemoteSource){
     return "";
 }
 function sourceMarkup(s: RemoteSource, canReorder: boolean, batchMode: boolean, batchChecked: boolean){
+    var title = '<b>' + platformIcon(s.platformIcon) + esc(s.name) + '</b>';
     var pinMark = s.pinnedVersion
       ? '<span class="src-pin-icon" title="已锁定当前版本" aria-label="已锁定当前版本"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></span>'
       : "";
@@ -171,7 +173,7 @@ function sourceMarkup(s: RemoteSource, canReorder: boolean, batchMode: boolean, 
         + '<button type="button" class="src-batch-row" data-act="batch-toggle" aria-pressed="' + (batchChecked ? "true" : "false") + '">'
         + '<span class="src-batch-check' + (batchChecked ? " on" : "") + '">' + checkMark + '</span>'
         + '<span class="src-batch-copy">'
-        + '<span class="src-title-row"><b>' + esc(s.name) + '</b>' + pinMark + '</span>'
+        + '<span class="src-title-row">' + title + pinMark + '</span>'
         + '<small>' + esc(metaLine) + '</small>'
         + '</span>'
         + '<span class="src-batch-state' + (s.enabled ? " on" : "") + '">' + (s.enabled ? "已启用" : "已停用") + '</span>'
@@ -184,7 +186,7 @@ function sourceMarkup(s: RemoteSource, canReorder: boolean, batchMode: boolean, 
     return '<div class="src' + (canReorder ? " has-drag" : "") + (s.enabled ? "" : " off") + '" data-id="' + esc(s.id) + '">'
       + dragHandle
       + '<button type="button" class="src-info" data-act="menu" aria-label="管理音源：' + esc(s.name) + '">'
-      + '<span class="src-title-row"><b>' + esc(s.name) + '</b>' + pinMark + failBadge + accBadge + '</span>'
+      + '<span class="src-title-row">' + title + pinMark + failBadge + accBadge + '</span>'
       + '<small>' + esc(metaLine) + '</small>'
       + '</button>'
       + '<button type="button" class="src-more" data-act="menu" aria-label="' + esc(s.name) + ' 更多操作">⋯</button>'

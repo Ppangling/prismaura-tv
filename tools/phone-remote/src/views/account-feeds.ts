@@ -4,6 +4,7 @@ import { openSheet } from "../sheets/modal";
 import { cloudState, hostName, sessionState, sheetsState } from "../store/state";
 import { preview } from "../api/config";
 import { $, esc, toast } from "./dom";
+import { platformIcon, trackCover } from "./artwork";
 import { cloudAccountFingerprint, cloudAccountProfileKey, cloudEntryFor, feedPlaylistRowsMarkup, findCloudSourceById, isAccountFeedSessionChanged, loadCloudPlaylists, renderCloudPlaylists } from "./cloud";
 
 /* ---- 账号内容浏览（我的歌单 / 每日推荐 / 私人雷达） ---- */
@@ -61,9 +62,11 @@ function feedTrackRowsMarkup(items){
     return '<div class="feed-track">'
       + '<span class="feed-track-num">' + (idx + 1) + '</span>'
       + '<button type="button" class="feed-track-main" data-feed-play="' + index + '">'
+      + trackCover(song)
+      + '<span class="feed-track-copy">'
       + '<span class="feed-track-title"><b>' + esc(song.title || "未知歌曲") + '</b>'
       + (song.hasMv ? '<span class="feed-mv">MV</span>' : '') + '</span>'
-      + '<small>' + esc(meta) + '</small></button>'
+      + '<small>' + esc(meta) + '</small></span></button>'
       + '<div class="feed-track-acts">'
       + '<button type="button" data-feed-queue="next" data-feed-index="' + index + '">+下一首</button>'
       + '<button type="button" data-feed-queue="last" data-feed-index="' + index + '">+队列</button>'
@@ -79,30 +82,36 @@ export function renderAccountFeedSheet(resetScroll){
     var sh = af.sheet;
     title = sh.title || "歌单详情";
     var subParts = [af.pluginName, sh.subtitle].filter(Boolean);
-    if (subParts.length) html += '<p class="feed-subhead">' + esc(subParts.join(" · ")) + '</p>';
+    if (af.search){
+      var artist = af.search.type === "artist";
+      var kind = artist ? "歌手作品" : af.search.type === "album" ? "专辑" : "歌单";
+      html += '<div class="subject-head' + (artist ? ' artist-result' : '') + '">' + trackCover(sh)
+        + '<div><b>' + kind + (sh.items.length ? ' · ' + sh.items.length + ' 首' : '') + '</b><small>'
+        + platformIcon(af.items[0].platformIcon) + esc(subParts.join(" · ")) + '</small></div></div>';
+    } else if (subParts.length) html += '<p class="feed-subhead">' + esc(subParts.join(" · ")) + '</p>';
     var busy = sh.loading || sh.loadingMore;
     var showBackToFeed = !af.directSheet;
     html += '<div class="feed-toolbar' + (showBackToFeed ? '' : ' tri') + '">'
       + (showBackToFeed ? '<button type="button" data-feed-back="1">← 返回歌单</button>' : '')
       + '<button type="button" class="primary" data-feed-play-all="0"' + (sh.items.length && !sh.loading ? '' : ' disabled') + '>播放全部</button>'
       + '<button type="button" data-feed-play-all="1"' + (sh.items.length && !sh.loading ? '' : ' disabled') + '>随机播放</button>'
-      + '<button type="button" data-feed-tv-sheet="' + Number(sh.itemIndex) + '">在' + esc(hostName(sessionState.snapshot)) + '打开</button>'
+      + '<button type="button" data-feed-tv-sheet="' + Number(sh.itemIndex) + '"' + (af.search && !sh.token ? ' disabled' : '') + '>在' + esc(hostName(sessionState.snapshot)) + '打开</button>'
       + '</div>';
     if (sh.loading && !sh.items.length){
-      html += '<p class="feed-status">正在加载歌单曲目…</p>';
+      html += '<p class="feed-status">正在加载曲目…</p>';
     } else if (sh.error && !sh.items.length){
       html += '<div class="feed-error"><p>' + esc(sh.error) + '</p><button type="button" class="btn ghost" data-feed-retry="1">重试</button></div>';
     } else if (!sh.items.length){
-      html += '<p class="sheet-empty">这个歌单暂时没有歌曲</p>';
+      html += '<p class="sheet-empty">暂无歌曲</p>';
     } else {
       html += feedTrackRowsMarkup(sh.items);
       if (sh.error){
         html += '<div class="feed-error"><p>' + esc(sh.error) + '</p><button type="button" class="btn ghost" data-feed-retry="1">重试</button></div>';
       }
-      if (!sh.isEnd){
-        html += '<button type="button" class="btn ghost feed-more" data-feed-more="1"' + (busy ? ' disabled' : '') + '>'
-          + (sh.loadingMore ? '正在加载更多…' : '加载更多') + '</button>';
-      }
+    }
+    if (!sh.isEnd && !sh.error){
+      html += '<button type="button" class="btn ghost feed-more" data-feed-more="1"' + (busy ? ' disabled' : '') + '>'
+        + (sh.loadingMore ? '正在加载更多…' : '加载更多') + '</button>';
     }
   } else if (af.isPlaylist){
     var pBusy = af.loading || af.loadingMore;
@@ -237,15 +246,35 @@ export function loadAccountFeed(append, refresh){
     renderAccountFeedSheet(false);
   });
 }
+export function openSearchSubject(index: number, generation: number, key: string){
+  var s = sessionState.snapshot;
+  var item = s?.searchEntities?.[index];
+  if (!item || s.partyMode || s.searchGeneration !== generation || item.key !== key){
+    toast("搜索结果已更新，请重新搜索");
+    return;
+  }
+  var source = findCloudSourceById(item.pluginId);
+  if (!source || !source.enabled){ toast("音源已停用或移除"); return; }
+  cloudState.accountFeed = {
+    ...feedSource(source), kind:"search", directSheet:true, items:[item],
+    search:{index:index, generation:generation, type:s.searchType, key:key}
+  };
+  openAccountFeedSheet(0, false);
+}
+
+function feedSource(source: RemoteSource){
+  return {
+    pluginId:source.id, pluginName:source.name || source.id,
+    accountFingerprint:cloudAccountFingerprint(source),
+    accountSessionRevision:source.accountSessionRevision || "",
+    accountFeedReady:!!source.accountFeedReady, accountProfileKey:cloudAccountProfileKey(source)
+  };
+}
+
 export function openAccountFeed(source: RemoteSource, kind: string){
   if (!source || !source.enabled || (sessionState.snapshot && sessionState.snapshot.partyMode)) return;
   cloudState.accountFeed = {
-    pluginId: source.id,
-    pluginName: source.name || source.id,
-    accountFingerprint: cloudAccountFingerprint(source),
-    accountSessionRevision: source.accountSessionRevision || "",
-    accountFeedReady: !!source.accountFeedReady,
-    accountProfileKey: cloudAccountProfileKey(source),
+    ...feedSource(source),
     kind: kind,
     title: feedTitleFor(kind),
     isPlaylist: kind === "userPlaylists",
@@ -274,6 +303,8 @@ export function openAccountFeedSheet(itemIndex, loadMore){
     cloudState.accountFeed.sheet = {
       itemIndex: itemIndex,
       title: (item && item.title) || "歌单详情",
+      artwork: item && item.artwork,
+      artworkFallback: item && item.artworkFallback,
       subtitle: sub,
       token: "",
       page: 0,
@@ -286,14 +317,16 @@ export function openAccountFeedSheet(itemIndex, loadMore){
     };
     renderAccountFeedSheet(true);
     reqId = ++cloudState.accountFeedReqId;
-    postFeedAction("accountFeedSheet", {token:cloudState.accountFeed.token, itemIndex:itemIndex, page:1}, 35000).then(function(res){
+    var payload = cloudState.accountFeed.search ? {search:cloudState.accountFeed.search, page:1}
+      : {token:cloudState.accountFeed.token, itemIndex:itemIndex, page:1};
+    postFeedAction("accountFeedSheet", payload, 35000).then(function(res){
       if (reqId !== cloudState.accountFeedReqId || !cloudState.accountFeed || cloudState.accountFeed.view !== "sheet" || !cloudState.accountFeed.sheet) return;
       var liveSrc = findCloudSourceById(targetId);
       if (!liveSrc || !liveSrc.enabled || isAccountFeedSessionChanged(cloudState.accountFeed, liveSrc)) return;
       cloudState.accountFeed.sheet.loading = false;
       cloudState.accountFeed.sheet.loadingMore = false;
       if (!res || !res.ok){
-        if (res && res.code === "token_expired" && !cloudState.accountFeed.tokenAutoRefreshed){
+        if (res && res.code === "token_expired" && !cloudState.accountFeed.search && !cloudState.accountFeed.tokenAutoRefreshed){
           cloudState.accountFeed.tokenAutoRefreshed = true;
           cloudState.accountFeed.view = "feed";
           cloudState.accountFeed.sheet = null;
@@ -304,10 +337,14 @@ export function openAccountFeedSheet(itemIndex, loadMore){
         if (res && res.code === "session_changed"){
           cloudState.accountFeed.token = "";
         }
-        cloudState.accountFeed.sheet.error = (res && (res.message || res.error)) || "加载歌单失败";
+        cloudState.accountFeed.sheet.error = (res && (res.message || res.error)) || "加载曲目失败";
       } else {
         cloudState.accountFeed.sheet.token = res.sheetToken || "";
         cloudState.accountFeed.sheet.title = res.title || cloudState.accountFeed.sheet.title;
+        if (!cloudState.accountFeed.sheet.artwork && res.artwork){
+          cloudState.accountFeed.sheet.artwork = res.artwork;
+          cloudState.accountFeed.sheet.artworkFallback = res.artworkFallback;
+        }
         cloudState.accountFeed.sheet.subtitle = res.subtitle || cloudState.accountFeed.sheet.subtitle;
         cloudState.accountFeed.sheet.page = Number(res.page) || 1;
         cloudState.accountFeed.sheet.isEnd = res.isEnd !== false;

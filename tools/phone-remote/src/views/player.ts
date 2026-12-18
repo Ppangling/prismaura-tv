@@ -5,10 +5,10 @@ import type { RemoteSnapshot } from "../api/snapshot";
 import { displayedPosition } from "../store/playback-clock";
 import { closeSheet, preferenceChoices, renderPluginReplacement, syncSheet } from "../sheets/modal";
 import { backupState, clock, cloudState, hostName, isPlaybackLoading, modeShort, navigationState, pageLabels, playbackState, preferencesState, qualityName, sessionState, sheetsState, tabNames } from "../store/state";
-import { renderNowArtwork } from "./artwork";
+import { platformIcon, playlistMonogram, renderNowArtwork, trackCover } from "./artwork";
 import { $, chip, esc } from "./dom";
 import { applyCustomThemeCss, customHueName, normalizeThemeHue } from "./theme";
-import { ensureCloudPlaylistsLoaded, playlistMonogram, renderCloud } from "./cloud";
+import { ensureCloudPlaylistsLoaded, renderCloud } from "./cloud";
 import { renderFilters, renderSearchResults } from "./search";
 import { applySourcesFold, renderSources } from "./sources";
 
@@ -374,7 +374,9 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
     }
     var artist = (inMv ? s.mvArtist : s.artist) || "";
     $("artist").textContent = artist;
-    $("track-source").textContent = inMv ? "" : s.source || "";
+    if (!previous || previous.mvActive !== s.mvActive || previous.source !== s.source || previous.platformIcon !== s.platformIcon){
+      $("track-source").innerHTML = inMv || !s.source ? "" : platformIcon(s.platformIcon) + esc(s.source);
+    }
     $("eyebrow").hidden = !inMv && s.playing && s.playbackPhase === "Ready" && !s.playbackMessage;
     $("mini-title").textContent = displayTitle;
     $("mini-open").setAttribute("aria-label", displayTitle + (party ? "，查看点歌队列" : "，返回播放页"));
@@ -544,6 +546,7 @@ function renderPartyQueue(s: RemoteSnapshot){
     var waitLabel = isNow ? (s.playing ? "播放中" : "当前曲目") : isPlayed ? "已播" : ahead === 0 ? "下一首" : (ahead > 0 && song.mine ? ("前面还有 " + ahead + " 首") : "");
     return '<div class="party-q-row' + (isNow ? ' on' : isPlayed ? ' played' : '') + '">'
       + '<span class="party-q-num">' + (isNow ? '♪' : String(pos + 1).padStart(2, '0')) + '</span>'
+      + trackCover(song)
       + '<div class="party-q-copy"><strong>' + esc(song.title || "未知歌曲") + '</strong>'
       + '<small>' + esc(song.artist || "未知歌手") + (song.guest ? ' · ' + esc(song.guest) + ' 点的' : '') + '</small></div>'
       + (waitLabel ? '<span class="party-q-guest' + (isPlayed ? ' muted' : '') + '">' + waitLabel + '</span>' : '')

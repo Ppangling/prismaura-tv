@@ -4,6 +4,7 @@ import { showLyricSearch, showLyricSources } from "../sheets/lyric-search";
 import { displayedPosition } from "../store/playback-clock";
 import { playbackState, searchState, sessionState } from "../store/state";
 import { bindArtworkEvents } from "../views/artwork";
+import { openSearchSubject } from "../views/account-feeds";
 import { $, toast, confirmAction } from "../views/dom";
 import { canSeek, measureTitle, ratioAt, seekTo, setTitleExpanded, startProgress } from "../views/player";
 import { changeSearchFilters, queuePartyTrack, submitSearch } from "../views/search";
@@ -36,6 +37,11 @@ export function bindControlsEvents() {
 
   $("search-results").addEventListener("click", function(event){
     var target = event.target as Element;
+    var entity = target.closest<HTMLButtonElement>("[data-entity-index]");
+    if (entity){
+      openSearchSubject(Number(entity.getAttribute("data-entity-index")), Number(entity.getAttribute("data-result-generation")), entity.getAttribute("data-key"));
+      return;
+    }
     var partyBtn = target.closest<HTMLButtonElement>("[data-party-queue]");
     if (partyBtn){
       queuePartyTrack(

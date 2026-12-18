@@ -58,6 +58,11 @@ h1{flex:none}
 #artist:empty,#track-source:empty{display:none}
 #track-source{max-width:42%;font-size:13px}
 #artist:not(:empty)+#track-source:before{content:"·";margin-right:9px}
+.platform-icon{width:16px;height:16px;flex:none;vertical-align:-.2em;border-radius:24%;background:var(--surface);opacity:0}
+.platform-icon.loaded{opacity:1}
+#track-source .platform-icon,.src-title-row .platform-icon{margin-right:6px}
+.src-title-row .platform-icon{width:18px;height:18px;vertical-align:-.24em}
+.result-sub .platform-icon{width:14px;height:14px}
 #eyebrow{font-size:12px;max-width:62%;overflow-wrap:anywhere}
 #fav{display:grid;place-items:center}
 #fav svg{width:26px;height:26px}

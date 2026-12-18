@@ -1,5 +1,8 @@
 package tv.prism.ui.widgets
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -13,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -28,6 +32,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.Path
+import androidx.core.graphics.createBitmap
+import java.io.ByteArrayOutputStream
+import kotlin.math.roundToInt
 import tv.prism.sources.MusicPlatform
 import tv.prism.ui.LocalDeviceProfile
 
@@ -49,6 +56,26 @@ private fun platformBadgeSpec(platform: MusicPlatform): PlatformBadgeSpec = when
     MusicPlatform.FANQIE -> PlatformBadgeSpec(Color.White, 1.04f, crop = true)
     MusicPlatform.MISSEVAN -> PlatformBadgeSpec(Color.White, 1.08f, crop = true)
     else -> PlatformBadgeSpec(null, 1.04f, crop = true)
+}
+
+/** Rasterize the same vector or bitmap badge for the remote, off the UI thread. */
+internal fun platformBadgePng(context: Context, platform: MusicPlatform): ByteArray {
+    val size = 64
+    val spec = platformBadgeSpec(platform)
+    val icon = requireNotNull(context.getDrawable(requireNotNull(platform.icon))).mutate()
+    val bitmap = createBitmap(size, size)
+    spec.backdrop?.let { bitmap.eraseColor(it.toArgb()) }
+    val canvas = AndroidCanvas(bitmap)
+    val width = icon.intrinsicWidth.coerceAtLeast(1)
+    val height = icon.intrinsicHeight.coerceAtLeast(1)
+    val scale = size * spec.scale / (if (spec.crop) minOf(width, height) else maxOf(width, height))
+    val dx = ((size - width * scale) / 2).roundToInt()
+    val dy = ((size - height * scale) / 2).roundToInt()
+    icon.setBounds(dx, dy, size - dx, size - dy)
+    icon.draw(canvas)
+    return ByteArrayOutputStream().apply {
+        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, this))
+    }.toByteArray()
 }
 
 @Composable fun PlatformIcon(platform: MusicPlatform, modifier: Modifier = Modifier) {

@@ -1,5 +1,12 @@
 import type { RemoteSnapshot } from "../api/snapshot";
+import { base, preview } from "../api/config";
 import { $, esc } from "./dom";
+
+export function platformIcon(id?: string){
+  if (preview || !id || !/^[a-z0-9_]+$/.test(id)) return "";
+  return '<img class="platform-icon" alt="" decoding="async" referrerpolicy="no-referrer" src="'
+    + esc(base + "/icons/" + id + ".png") + '">';
+}
 
 // Use the browser's parsed host as a final check before assigning an image URL.
 function artworkUrl(raw?: string): string {
@@ -19,6 +26,23 @@ export function thumbnailImage(raw?: string, fallback?: string){
   if (!primary && !original) return "";
   var backup = primary && original && original !== primary ? ' data-fallback-src="' + esc(original) + '"' : "";
   return '<img alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"' + backup + ' src="' + esc(primary || original) + '">';
+}
+
+export function playlistMonogram(title: string){
+  var clean = String(title || "").replace(/^[\s\[【(（《"'#「『]+/, "");
+  if (!clean) return "♪";
+  var ch = clean.charAt(0);
+  var code = clean.charCodeAt(0);
+  if (code >= 0xD800 && code <= 0xDBFF) return "♪";
+  if ((ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z")) return ch.toUpperCase();
+  if ((ch >= "0" && ch <= "9") || code > 127) return ch;
+  return "♪";
+}
+
+export function trackCover(song: {title: string; artwork?: string; artworkFallback?: string}){
+  var art = thumbnailImage(song.artwork, song.artworkFallback);
+  return '<span class="result-cover' + (art ? ' art-pending' : '') + '" aria-hidden="true">'
+    + '<b class="result-mono">' + esc(playlistMonogram(song.title)) + '</b>' + art + '</span>';
 }
 
 interface ArtworkRequest {
@@ -53,6 +77,11 @@ export function renderNowArtwork(s: RemoteSnapshot | null){
 function settleArtwork(event: Event){
   var img = event.target as HTMLImageElement;
   if (img.tagName !== "IMG" || img.hidden) return;
+  if (img.classList.contains("platform-icon")){
+    if (event.type === "error") img.hidden = true;
+    else img.classList.add("loaded");
+    return;
+  }
   var box = img.parentElement;
   if (!box || !box.matches(".now-cover,.result-cover,.feed-playlist-mono")) return;
   if (event.type === "load"){

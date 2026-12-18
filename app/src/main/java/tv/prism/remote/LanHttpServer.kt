@@ -31,7 +31,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import tv.prism.BuildConfig
 import tv.prism.library.MusicFreeBackup
+import tv.prism.sources.MusicPlatform
 import tv.prism.sources.isCredentialKey
+import tv.prism.ui.widgets.platformBadgePng
 
 /**
  * A short lived, token protected page on the LAN.
@@ -203,8 +205,12 @@ class PhoneInput(
             val isRestoreBackupPath = path == "/$token/api/backup/restore" ||
                 (path == "/api/backup/restore" && headerTokenMatches)
             val isDiagnostics = path == "/$token/api/diagnostics"
+            val iconPlatform = if (remote && request[0] == "GET" && path.startsWith("/$token/icons/")) {
+                MusicPlatform.entries.firstOrNull { it.icon != null && path == "/$token/icons/${it.id}.png" }
+            } else null
             val validPath = !revoked.get() && (
                 debugEntry ||
+                    iconPlatform != null ||
                     path == "/$token" ||
                     path == "/$token/state" ||
                     path == "/$token/action" ||
@@ -274,6 +280,10 @@ class PhoneInput(
             val length = parsedLength.toInt()
 
             when {
+                iconPlatform != null -> {
+                    val png = platformBadgePng(context, iconPlatform)
+                    reply(client, 200, "image/png", png, "private, max-age=86400")
+                }
                 request[0] == "GET" && isState -> {
                     onClientActivity?.let { cb -> main.post { cb(clientId, "state") } }
                     val json = when {
@@ -472,7 +482,10 @@ class PhoneInput(
         .replace("{{content}}", content)
 
     private fun reply(client: Socket, code: Int, type: String, body: String) {
-        val bytes = body.toByteArray(Charsets.UTF_8)
+        reply(client, code, type, body.toByteArray(Charsets.UTF_8), "no-store")
+    }
+
+    private fun reply(client: Socket, code: Int, type: String, bytes: ByteArray, cacheControl: String) {
         val status = when (code) {
             200 -> "OK"
             403 -> "Forbidden"
@@ -489,7 +502,7 @@ class PhoneInput(
         else
             "default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-$cspNonce'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
         client.getOutputStream().apply {
-            write("HTTP/1.1 $code $status\r\nContent-Type: $type\r\nCache-Control: no-store\r\nReferrer-Policy: $referrerPolicy\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: $csp\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+            write("HTTP/1.1 $code $status\r\nContent-Type: $type\r\nCache-Control: $cacheControl\r\nReferrer-Policy: $referrerPolicy\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: $csp\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
             write(bytes); flush()
         }
     }

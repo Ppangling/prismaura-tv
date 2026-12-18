@@ -8,6 +8,14 @@ import { renderPreferences, renderSheetTarget } from "../views/player";
 import { changeSearchFilters } from "../views/search";
 import { sourceNode } from "../views/sources";
 
+function setQueueExpanded(button: Element, expanded: boolean){
+  var remove = button.nextElementSibling as HTMLButtonElement;
+  var title = remove.getAttribute("data-queue-title") || "歌曲";
+  button.setAttribute("aria-expanded", String(expanded));
+  button.setAttribute("aria-label", title + (expanded ? "，收起操作" : "，更多操作"));
+  remove.hidden = !expanded;
+}
+
 export function bindOverlaysEvents() {
   function devicePages(){
     if (!sessionState.snapshot || sessionState.snapshot.partyMode) return;
@@ -365,11 +373,9 @@ export function bindOverlaysEvents() {
     if (more){
       var expand = more.getAttribute("aria-expanded") !== "true";
       $("sheet-body").querySelectorAll('.queue-more[aria-expanded="true"]').forEach(function(button){
-        button.setAttribute("aria-expanded", "false");
-        (button.nextElementSibling as HTMLElement).hidden = true;
+        if (button !== more) setQueueExpanded(button, false);
       });
-      more.setAttribute("aria-expanded", String(expand));
-      (more.nextElementSibling as HTMLElement).hidden = !expand;
+      setQueueExpanded(more, expand);
       return;
     }
     var queueRemove = target.closest<HTMLButtonElement>("[data-queue-remove]");

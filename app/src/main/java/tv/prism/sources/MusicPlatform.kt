@@ -34,6 +34,7 @@ object SourcePlatforms {
     }
 
     fun get(pluginId: String): MusicPlatform? = overrides[pluginId]
+    internal fun snapshot(): Map<String, MusicPlatform> = overrides.toMap()
 
     fun set(pluginId: String, platform: MusicPlatform?) {
         if (platform == null) overrides.remove(pluginId) else overrides[pluginId] = platform

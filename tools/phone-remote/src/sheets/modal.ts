@@ -2,6 +2,7 @@ import { dismissFeedback, poll, send, submitAction } from "../api/client";
 import type { ChoicePreferenceKey, RemoteSnapshot } from "../api/snapshot";
 import { cloudState, hostName, isPlaybackLoading, modeShort, navigationState, preferencesState, qualityName, searchState, sessionState, sheetsState, sourcesState } from "../store/state";
 import { $, esc, tick, toast, type FocusTarget } from "../views/dom";
+import { trackCover } from "../views/artwork";
 import { importCapableSources, preferenceValue, render } from "../views/player";
 import { isAccountFeedSessionChanged, syncAccountFeedSession } from "../views/cloud";
 import { accountMarkup, healthMarkup, sourceNode } from "../views/sources";
@@ -497,10 +498,11 @@ export function showQueue(scrollToCurrent?: boolean){
     var artistLine = esc(song.artist || "未知歌手") + (active ? (' · ' + (isPlaying ? '正在播放' : '当前曲目')) : '');
     return '<div class="queue-row' + (active ? ' current' : '') + '">'
       + '<button class="sheet-option queue-item' + (active ? ' on' : '') + '" data-queue="' + index + '" data-queue-key="' + esc(song.key || "") + '" data-queue-entry="' + esc(song.entryId || "") + '">'
-      + leadHtml
+      + leadHtml + trackCover(song)
       + '<span class="queue-copy"><b>' + esc(song.title || "未知歌曲") + '</b><small>' + artistLine + '</small></span>'
       + '</button>'
-      + '<button type="button" class="queue-more" aria-expanded="false" data-queue-key="' + esc(song.key || "") + '" data-queue-entry="' + esc(song.entryId || "") + '" aria-label="' + esc(song.title || "歌曲") + '，更多操作">⋯</button>'
+      + '<button type="button" class="queue-more" aria-expanded="false" data-queue-key="' + esc(song.key || "") + '" data-queue-entry="' + esc(song.entryId || "") + '" aria-label="' + esc(song.title || "歌曲") + '，更多操作">'
+      + '<span aria-hidden="true">⋯</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>'
       + '<button type="button" class="queue-del" hidden data-queue-remove="' + index + '" data-queue-key="' + esc(song.key || "") + '" data-queue-entry="' + esc(song.entryId || "") + '" data-queue-title="' + esc(song.title || "歌曲") + '" aria-label="移出' + esc(song.title || "歌曲") + '">移出</button>'
       + '</div>';
   }).join("");
@@ -586,6 +588,7 @@ export function syncSheet(){
   if (sheetsState.sheetOpen && sheetsState.sheetKind === "accountFeed" && cloudState.accountFeed){
     var src = ((sessionState.snapshot && sessionState.snapshot.sources) || []).filter(function(item){ return item.id === cloudState.accountFeed.pluginId; })[0];
     var supported = src && src.enabled && (
+      (cloudState.accountFeed.search && src.supportsSearch) ||
       (cloudState.accountFeed.kind === "userPlaylists" && src.supportsUserPlaylists) ||
       (cloudState.accountFeed.kind === "dailyRecommend" && src.supportsDailyRecommend) ||
       (cloudState.accountFeed.kind === "personalRadar" && src.supportsPersonalRadar)

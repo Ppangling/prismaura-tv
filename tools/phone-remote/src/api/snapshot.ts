@@ -6,6 +6,8 @@ interface RemoteChoice {
 interface RemoteQueueSong {
   title: string;
   artist: string;
+  artwork?: string;
+  artworkFallback?: string;
   index: number;
   position: number;
   key: string;
@@ -14,12 +16,24 @@ interface RemoteQueueSong {
   mine?: boolean;
 }
 
+interface RemoteSearchEntity {
+  pluginId: string;
+  key: string;
+  title: string;
+  artist: string;
+  source: string;
+  platformIcon?: string;
+  artwork?: string;
+  artworkFallback?: string;
+}
+
 interface RemoteSearchSong {
   key: string;
   title: string;
   artist: string;
   album: string;
   source: string;
+  platformIcon?: string;
   duration: string;
   current: boolean;
   artwork?: string;
@@ -79,6 +93,7 @@ export interface RemoteSource {
   supportsLyricSearch?: boolean;
 
   // Party guests receive only the fields above.
+  platformIcon?: string;
   supportsRecommendations?: boolean;
   supportsCharts?: boolean;
   supportsImport?: boolean;
@@ -162,6 +177,7 @@ export interface RemoteSnapshot {
   nextArtist?: string;
   nextMode?: string;
   source: string;
+  platformIcon?: string;
   playing: boolean;
   position: number;
   duration: number;
@@ -234,6 +250,7 @@ export interface RemoteSnapshot {
   searchError: string;
   searchResultCount: number;
   searchResults: RemoteSearchSong[];
+  searchEntities?: RemoteSearchEntity[];
   searchTypeOptions: RemoteChoice[];
   searchSources: string[];
 

@@ -1,8 +1,7 @@
 import { send } from "../api/client";
 import type { RemoteSnapshot } from "../api/snapshot";
-import { hostName, searchState, sessionState } from "../store/state";
-import { playlistMonogram } from "./cloud";
-import { thumbnailImage } from "./artwork";
+import { searchState, sessionState } from "../store/state";
+import { platformIcon, trackCover } from "./artwork";
 import { $, esc, toast } from "./dom";
 
 function resetSubmission(){
@@ -98,6 +97,8 @@ export function renderSearchResults(s: RemoteSnapshot){
     type === s.searchType && query === s.searchTerm;
   var pending = submitted && (searchState.pending || (generation != null && s.searchGeneration < generation));
   var songs = current && music ? s.searchResults || [] : [];
+  var entities = current && !music && !party ? s.searchEntities || [] : [];
+  var visibleCount = music ? songs.length : entities.length;
   var needsSource = !party && !(s.sources || []).some(item => item.enabled && item.supportsSearch !== false);
   $("search-sources").hidden = !needsSource;
   var suggestions = $("search-suggestions");
@@ -128,15 +129,38 @@ export function renderSearchResults(s: RemoteSnapshot){
     !submitted ? "提交后搜索" + label : busy ? "正在搜索「" + query + "」…" :
     !current ? "设备上的结果已更新，请重新搜索" :
     searchError ? "搜索未完成，请重试" : !total ? "没有找到" + label + "，试试其他关键词或音源" :
-    !music ? "「" + query + "」的结果请在" + hostName(s) + "查看" :
+    !music ? (type === "artist" ? "点击歌手查看作品" : "点击" + label + "查看曲目") :
     party ? "点歌排到队尾，插播排到下一首" : "点击歌曲播放";
-  if (total > songs.length && music) message += "（手机显示前 " + songs.length + " 首）";
+  if (total > visibleCount) message += "（手机显示前 " + visibleCount + (music ? " 首" : " 条") + "）";
   if ($("search-result-status").textContent !== message) $("search-result-status").textContent = message;
-  var signature = JSON.stringify([party, generation, music, songs]);
+  var signature = JSON.stringify([party, generation, type, songs, entities]);
   if (signature !== searchState.searchResultsSignature){
     var box = $("search-results"), existing = new Map();
     var oldFocus = document.activeElement, hadFocus = box.contains(oldFocus);
     Array.from(box.children).forEach(function(row){ existing.set(row.getAttribute("data-key"), row); });
+    entities.forEach(function(item, index){
+      var row = existing.get(item.key);
+      if (!row || !row.hasAttribute("data-entity-index")){
+        if (row) row.remove();
+        row = document.createElement("button");
+        row.type = "button";
+        row.className = "search-result search-entity" + (type === "artist" ? " artist-result" : "");
+        row.setAttribute("data-key", item.key);
+      }
+      row.setAttribute("data-entity-index", String(index));
+      row.setAttribute("data-result-generation", String(generation));
+      var itemSignature = JSON.stringify(item);
+      if (row.getAttribute("data-signature") !== itemSignature){
+        var subtitle = [type !== "artist" && item.artist !== item.title && item.artist, item.source].filter(Boolean).join(" · ");
+        row.innerHTML = trackCover(item) + '<span class="result-copy"><span class="result-head"><strong>'
+          + esc(item.title) + '</strong></span><span class="result-sub">' + platformIcon(item.platformIcon)
+          + '<span class="result-meta-text">' + esc(subtitle) + '</span></span></span>'
+          + '<svg class="feed-playlist-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
+        row.setAttribute("data-signature", itemSignature);
+      }
+      if (box.children[index] !== row) box.insertBefore(row, box.children[index] || null);
+      existing.delete(item.key);
+    });
     songs.forEach(function(song, index){
       var row = existing.get(song.key);
       var modeKey = party ? "party" : "normal";
@@ -170,11 +194,6 @@ export function renderSearchResults(s: RemoteSnapshot){
       }
       var rowSignature = JSON.stringify([party, song, index]);
       if (row.getAttribute("data-signature") !== rowSignature){
-        var art = thumbnailImage(song.artwork, song.artworkFallback);
-        var mono = esc(playlistMonogram(song.title || ""));
-        var coverHtml = '<span class="result-cover' + (art ? ' art-pending' : '') + '" aria-hidden="true"><b class="result-mono">' + mono + '</b>'
-          + art
-          + '</span>';
         var badges = '';
         if (song.vip) badges += '<i class="rbadge">VIP</i>';
         if (song.qualityBadge) badges += '<i class="rbadge">' + esc(song.qualityBadge) + '</i>';
@@ -183,10 +202,11 @@ export function renderSearchResults(s: RemoteSnapshot){
         subParts.push(esc(song.artist || '未知歌手'));
         if (song.album) subParts.push(esc(song.album));
         if (song.source) subParts.push(esc(song.source));
-        button.innerHTML = coverHtml
+        button.innerHTML = trackCover(song)
           + '<span class="result-copy">'
           + '<span class="result-head"><strong>' + esc(song.title) + '</strong>' + badges + '</span>'
           + '<span class="result-sub">'
+          + platformIcon(song.platformIcon)
           + (song.current ? '<span class="result-current">' + (s.playing ? '正在播放' : '当前曲目') + '</span><span class="result-dot">·</span>' : '')
           + '<span class="result-meta-text">' + subParts.join(' · ') + '</span>'
           + (song.duration ? '<span class="result-duration">' + esc(song.duration) + '</span>' : '')
@@ -203,7 +223,7 @@ export function renderSearchResults(s: RemoteSnapshot){
   $("search-results").querySelectorAll(".result-current").forEach(function(node){ node.textContent = s.playing ? "正在播放" : "当前曲目"; });
   $("search-retry").hidden = !searchError && !(submitted && !current && !pending);
   $("search-retry").disabled = !!busy;
-  $("search-more").hidden = !current || !music || !s.searchHasMore || songs.length >= 200;
+  $("search-more").hidden = !current || !s.searchHasMore || visibleCount >= 200;
   $("search-more").disabled = !!busy;
   $("search-more").textContent = busy ? "正在加载…" : "加载更多";
 }

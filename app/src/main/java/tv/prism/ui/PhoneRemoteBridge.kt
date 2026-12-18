@@ -8,6 +8,7 @@ import org.json.JSONObject
 import tv.prism.MainActivity
 import tv.prism.catalog.mergeBrowseDetailMetadata
 import tv.prism.library.LibraryBackup
+import tv.prism.library.SavedSubject
 import tv.prism.library.Song
 import tv.prism.partySearchFor
 import tv.prism.startPhoneSearch
@@ -250,6 +251,17 @@ internal fun MainActivity.openPhoneRemoteHub(
                 },
             ),
             search = PhoneRemoteCommands.Search(
+                resolveSubject = { request ->
+                    val kind = searchType
+                    if (effectivePartyMode() || kind !in setOf("artist", "album", "sheet") ||
+                        request.optString("type") != kind || request.optInt("generation", -1) != searchSession.generation
+                    ) null else {
+                        entities.getOrNull(request.optInt("index", -1))?.let { entity ->
+                            SavedSubject(entity.pluginId, kind, entity.data, entity.sourceName)
+                                .takeIf { it.key == request.optString("key") }
+                        }
+                    }
+                },
                 submit = { clientId, request -> submitPhoneSearch(clientId, effectivePartyMode(), request) },
                 start = { clientId, query -> startPhoneSearch(clientId, effectivePartyMode(), query) },
                 select = { clientId, generation, key, play, next, guest ->
@@ -312,32 +324,34 @@ internal fun MainActivity.openPhoneRemoteHub(
                 fetchFeed = { plugin, type, append, forceRefresh, basePage ->
                     plugins.fetchAccountFeed(plugin, type, append = append, forceRefresh = forceRefresh, basePage = basePage)
                 },
-                fetchSheetPage = { plugin, rawItem, pageNum ->
-                    val loaded = plugins.client.callPage(plugin, "getMusicSheetInfo", pageNum.coerceAtLeast(1), "musicList") { p ->
-                        JSONArray().put(JSONObject(rawItem.toString())).put(p)
+                fetchSubjectPage = { plugin, kind, rawItem, pageNum ->
+                    val method = when (kind) {
+                        "artist" -> "getArtistWorks"
+                        "album" -> "getAlbumInfo"
+                        else -> "getMusicSheetInfo"
+                    }
+                    val listKey = if (kind == "artist") "data" else "musicList"
+                    val loaded = plugins.client.callPage(plugin, method, pageNum, listKey) { p ->
+                        JSONArray().put(rawItem).put(p).apply { if (kind == "artist") put("music") }
                     }
                     val result = loaded.response
-                    val items = result.optJSONArray("musicList")
+                    val items = result.optJSONArray(listKey)
                     val count = items?.length() ?: 0
                     val songs = (0 until minOf(count, 200)).mapNotNull { items?.optJSONObject(it)?.let(plugin::song) }
-                    val info = mergeBrowseDetailMetadata("sheet", rawItem, result)
-                    val title = info.optString("title").ifBlank { info.optString("name").ifBlank { "歌单详情" } }
-                    val subtitle = listOfNotNull(
-                        info.optString("artist").takeIf { it.isNotBlank() },
-                        plugin.displayName.takeIf { it.isNotBlank() },
-                    ).joinToString(" · ")
-                    val artwork = info.optString("artwork").ifBlank { info.optString("coverImg") }
+                    val info = mergeBrowseDetailMetadata(kind, rawItem, result)
+                    val subject = SavedSubject(plugin.id, kind, info, plugin.displayName)
+                    val subtitle = (info.opt("artist") as? String).takeUnless { it == subject.title }.orEmpty()
                     PhoneRemoteCommands.AccountSheetPage(
-                        title = title,
+                        title = subject.title,
                         subtitle = subtitle,
-                        artwork = artwork,
+                        artwork = subject.artwork,
                         songs = songs,
                         page = loaded.number,
                         hasMore = !result.optBoolean("isEnd", true),
                     )
                 },
-                openSheetOnTv = { plugin, rawItem ->
-                    openBrowse(plugin, JSONObject(rawItem.toString()), "sheet")
+                openSubjectOnTv = { plugin, kind, rawItem ->
+                    openBrowse(plugin, rawItem, kind)
                 },
                 playSingle = { song -> playSingle(song) },
                 playCollection = { songs, shuffle -> playCollection(songs, shuffle = shuffle) },

@@ -1130,7 +1130,7 @@ class SourceRecoveryTest {
                         basePage = basePage,
                     )
                 },
-                fetchSheetPage = { p, rawItem, page ->
+                fetchSubjectPage = { p, _, rawItem, page ->
                     val resp = repo.client.call(
                         p.source,
                         p.variables,
@@ -1149,7 +1149,7 @@ class SourceRecoveryTest {
                         hasMore = !resp.optBoolean("isEnd", true),
                     )
                 },
-                openSheetOnTv = { _, _ -> },
+                openSubjectOnTv = { _, _, _ -> },
                 playSingle = { song -> playedSongs += song },
                 playCollection = { _, _ -> },
                 enqueueSong = { _, _ -> true },

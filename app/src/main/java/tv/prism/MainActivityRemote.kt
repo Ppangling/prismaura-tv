@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import tv.prism.catalog.Discovery
+import tv.prism.catalog.SearchEntity
 import tv.prism.catalog.SearchResultsPage
 import tv.prism.catalog.SearchSession
 import tv.prism.catalog.SearchUpdate
@@ -556,7 +557,7 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
     val searchRunningSnap: Boolean
     val searchHasMoreSnap: Boolean
     val searchSongsSnap: List<Song>
-    val searchEntityCountSnap: Int
+    val searchEntitiesSnap: List<SearchEntity>
     val searchChoicesSnap: List<Pair<String, String>>
     val searchSourcesSnap: Set<String>
     val searchErrorSnap: String
@@ -568,7 +569,7 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
         searchRunningSnap = ps?.session?.isRunning == true
         searchHasMoreSnap = ps?.nextPages?.isNotEmpty() == true
         searchSongsSnap = ps?.results.orEmpty()
-        searchEntityCountSnap = 0
+        searchEntitiesSnap = emptyList()
         searchChoicesSnap = listOf("music" to "歌曲")
         searchSourcesSnap = ps?.sources?.toSet().orEmpty()
         searchErrorSnap = ps?.failureSummary.orEmpty()
@@ -579,7 +580,7 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
         searchRunningSnap = searchSession.isRunning
         searchHasMoreSnap = hasMore
         searchSongsSnap = results
-        searchEntityCountSnap = entities.size
+        searchEntitiesSnap = entities
         searchChoicesSnap = searchTypeChoices(sourceState.plugins.filter { it.enabled })
         searchSourcesSnap = searchSources.toSet()
         searchErrorSnap = searchViewModel.state.value.failureSummary
@@ -657,7 +658,7 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
                 search(
                     type = searchTypeSnap, term = searchTermSnap, generation = searchGenSnap,
                     running = searchRunningSnap, hasMore = searchHasMoreSnap,
-                    songs = searchSongsSnap, entityCount = searchEntityCountSnap,
+                    songs = searchSongsSnap, entities = searchEntitiesSnap,
                     currentKey = current?.key, choices = searchChoicesSnap,
                     sources = searchSourcesSnap, error = searchErrorSnap, hot = hotSnap,
                 )
@@ -698,7 +699,7 @@ internal fun MainActivity.loadMorePhoneSearch(clientId: String, party: Boolean) 
         check(!ps.busy && ps.nextPages.isNotEmpty()) { "当前无法加载更多" }
         partySearch(clientId, ps.term, append = true)
     } else {
-        check(!searchBusy && hasMore && searchType == "music") { "当前无法加载更多" }
+        check(!searchBusy && hasMore) { "当前无法加载更多" }
         search(searchTerm, append = true, focusResults = false)
     }
 }
@@ -721,7 +722,7 @@ internal fun MainActivity.submitPhoneSearch(clientId: String, party: Boolean, re
     val guest = if (party) partySearchFor(clientId) else null
     val session = guest?.session ?: searchSession
     if (request.has("more")) {
-        check(session.generation == request.getInt("more") && type == "music" &&
+        check(session.generation == request.getInt("more") && type == (if (party) "music" else searchType) &&
             (guest?.term ?: searchTerm) == term && (guest?.sources ?: searchSources) == selected) {
             "搜索结果已更新，请重新搜索"
         }
