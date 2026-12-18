@@ -32,6 +32,8 @@ test("build.mjs --check passes and matches generated phone_remote.html byte-for-
 });
 
 test("built phone_remote.html preserves runtime placeholders and compiles cleanly in vm.Script", () => {
+  assert.ok(builtHtml.includes('<meta name="referrer" content="no-referrer">'));
+  assert.match(builtHtml, /<img id="now-cover-img"[^>]*referrerpolicy="no-referrer"/);
   assert.ok(builtHtml.includes('<script nonce="{{nonce}}">'), "Missing {{nonce}} script attribute");
   assert.match(builtHtml, /\bvar base\s*=\s*\{\{base\}\};/, "Missing {{base}} placeholder");
 

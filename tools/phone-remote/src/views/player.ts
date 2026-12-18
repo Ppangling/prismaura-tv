@@ -3,7 +3,7 @@ import type { RemoteSnapshot } from "../api/snapshot";
 import { displayedPosition } from "../store/playback-clock";
 import { closeSheet, preferenceChoices, renderPluginReplacement, syncSheet } from "../sheets/modal";
 import { backupState, clock, cloudState, hostName, isPlaybackLoading, modeShort, navigationState, pageLabels, playbackState, preferencesState, qualityName, sessionState, sheetsState, tabNames } from "../store/state";
-import { $, chip, esc } from "./dom";
+import { $, artworkUrl, chip, esc } from "./dom";
 import { applyCustomThemeCss, customHueName, normalizeThemeHue } from "./theme";
 import { ensureCloudPlaylistsLoaded, playlistMonogram, renderCloud } from "./cloud";
 import { renderFilters, renderSearchResults } from "./search";
@@ -16,12 +16,6 @@ var modePaths = {
   repeat_one: loopPath + "M10 11l2-2v6",
   shuffle: "M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3q2 0 4-3m4-6q2-3 4-3h3m-3-3 3 3-3 3"
 };
-
-function safeHttpImageUrl(raw?: string): string {
-  var u = String(raw || "").trim();
-  if (!/^https?:\/\//i.test(u) || /[\s"'<>]/.test(u)) return "";
-  return u;
-}
 
 function isReducedMotionActive(s?: RemoteSnapshot | null): boolean {
   if (s && s.reduceMotion) return true;
@@ -361,8 +355,8 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
     var monoEl = $("now-cover-mono");
     if (monoEl) monoEl.textContent = inMv ? "MV" : playlistMonogram(displayTitle);
     var coverImg = $("now-cover-img");
-    var artUrl = inMv ? "" : safeHttpImageUrl(s.artwork);
-    var fallbackArtUrl = inMv ? "" : safeHttpImageUrl(s.artworkFallback);
+    var artUrl = inMv ? "" : artworkUrl(s.artwork);
+    var fallbackArtUrl = inMv ? "" : artworkUrl(s.artworkFallback);
     if (fallbackArtUrl === artUrl) fallbackArtUrl = "";
     if (!artUrl && fallbackArtUrl){
       artUrl = fallbackArtUrl;

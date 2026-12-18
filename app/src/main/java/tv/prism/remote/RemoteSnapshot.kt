@@ -10,6 +10,7 @@ import tv.prism.playback.effectivePlaybackArtwork
 import tv.prism.playback.fallbackPlaybackArtwork
 import tv.prism.sources.AccountFeedEntryEligibility
 import tv.prism.sources.ArtworkUrls
+import tv.prism.sources.PlaylistCovers
 import tv.prism.sources.Plugin
 import tv.prism.sources.PluginReplacement
 import tv.prism.sources.Plugins
@@ -19,30 +20,14 @@ import tv.prism.sources.accountFeedStateVersion
 import tv.prism.sources.cachedAccountInfo
 import tv.prism.sources.isCredentialKey
 import tv.prism.ui.qualityTagOf
-import java.util.Locale
 
-private val IPV4_PRIVATE_172_RE = Regex("^172\\.(1[6-9]|2\\d|3[0-1])\\..*")
-
-/**
- * Sanitizes and downsizes public HTTP(S) artwork URLs for the phone H5 remote.
- * Rejects private/loopback/link-local hosts so plugin metadata cannot probe LAN endpoints via `<img>`.
- */
+/** Apply the same URL policy as imported covers before exposing plugin metadata to the phone. */
 internal fun remoteThumbnailUrl(rawUrl: String): String {
     val trimmed = rawUrl.trim()
-    if (trimmed.isEmpty() || trimmed.length > 1024) return ""
-    if (!trimmed.startsWith("https://", ignoreCase = true) && !trimmed.startsWith("http://", ignoreCase = true)) return ""
-    if (trimmed.any { it <= ' ' || it == '"' || it == '\'' || it == '<' || it == '>' }) return ""
-    val authority = trimmed.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#')
-    val host = authority.substringAfterLast('@').let { h ->
-        if (h.startsWith('[')) return "" // Reject IPv6 literals (loopback/ULA) for simplicity
-        h.substringBefore(':').lowercase(Locale.ROOT)
-    }
-    if (host.isEmpty() || '.' !in host ||
-        host == "localhost" || host.endsWith(".local") || host.endsWith(".lan") ||
-        host.startsWith("127.") || host.startsWith("10.") || host.startsWith("192.168.") ||
-        host.startsWith("169.254.") || host.startsWith("0.") || IPV4_PRIVATE_172_RE.matches(host)
-    ) return ""
-    return ArtworkUrls.thumbnailOrNull(trimmed, 240) ?: trimmed
+    if (trimmed.length !in 1..1024 || trimmed.any { it <= ' ' || it in "\"'<>" }) return ""
+    val url = PlaylistCovers.validUrl(trimmed)
+    if (url.isEmpty()) return ""
+    return ArtworkUrls.thumbnailOrNull(url, 240) ?: url
 }
 
 internal class PhoneSnapshotMemo {

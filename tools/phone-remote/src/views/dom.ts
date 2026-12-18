@@ -80,6 +80,22 @@ export function $(id: string): HTMLElement;
 export function $(id: string): HTMLElement { return document.getElementById(id); }
 export var tick = '<svg class="tick" viewBox="0 0 24 24"><path d="M5 13l4 4 10-10"/></svg>';
 
+// Use the browser's parsed host as a final check before assigning an image URL.
+export function artworkUrl(raw?: string): string {
+  if (!raw || !/^https?:\/\//i.test(raw) || /[\s"'<>\\]/.test(raw)) return "";
+  try {
+    var url = new URL(raw);
+    var host = url.hostname.replace(/\.+$/, "");
+    if (url.username || url.password || host.indexOf(".") < 0 ||
+        /(?:^|\.)(?:local|lan|localhost)$/.test(host) || /^[\d.]+$/.test(host) || host.indexOf(":") >= 0) return "";
+    return url.href;
+  } catch (e) { return ""; }
+}
+
+export function thumbnailImage(url: string){
+  return url ? '<img alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" src="' + esc(url) + '">' : "";
+}
+
 export function esc(value){ return String(value == null ? "" : value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
 
 var toastTimer = 0;

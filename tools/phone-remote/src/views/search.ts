@@ -2,13 +2,7 @@ import { send } from "../api/client";
 import type { RemoteSnapshot } from "../api/snapshot";
 import { hostName, searchState } from "../store/state";
 import { playlistMonogram } from "./cloud";
-import { $, esc, toast } from "./dom";
-
-function safeThumbUrl(raw?: string): string {
-  var u = String(raw || "").trim();
-  if (!/^https?:\/\//i.test(u) || /[\s"'<>]/.test(u)) return "";
-  return u;
-}
+import { $, artworkUrl, esc, thumbnailImage, toast } from "./dom";
 
 export function renderFilters(s: RemoteSnapshot){
   var types = s.searchTypeOptions || [];
@@ -91,10 +85,10 @@ export function renderSearchResults(s: RemoteSnapshot){
       }
       var rowSignature = JSON.stringify([party, song, index]);
       if (row.getAttribute("data-signature") !== rowSignature){
-        var art = safeThumbUrl(song.artwork);
+        var art = artworkUrl(song.artwork);
         var mono = esc(playlistMonogram(song.title || ""));
         var coverHtml = '<span class="result-cover' + (art ? ' art-pending' : '') + '" aria-hidden="true"><b class="result-mono">' + mono + '</b>'
-          + (art ? '<img src="' + esc(art) + '" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">' : '')
+          + thumbnailImage(art)
           + '</span>';
         var badges = '';
         if (song.vip) badges += '<i class="rbadge">VIP</i>';

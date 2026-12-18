@@ -474,8 +474,15 @@ class CoreTest {
         val phone = PhoneInput(context, listOf("q" to "搜索"), submit = { values -> submitted = values; received.countDown() })
         try {
             val client = OkHttpClient()
-            client.newCall(Request.Builder().url(phone.url).build()).execute().use { assertEquals(200, it.code) }
-            client.newCall(Request.Builder().url(phone.url).post(FormBody.Builder().add("q", "周杰伦").build()).build()).execute().use { assertEquals(200, it.code) }
+            client.newCall(Request.Builder().url(phone.url).build()).execute().use { res ->
+                assertEquals(200, res.code)
+                assertEquals("same-origin", res.header("Referrer-Policy"))
+                assertTrue(res.body!!.string().contains("""<meta name="referrer" content="same-origin">"""))
+            }
+            val form = Request.Builder().url(phone.url)
+                .header("Origin", phone.url.substringBeforeLast('/'))
+                .post(FormBody.Builder().add("q", "周杰伦").build()).build()
+            client.newCall(form).execute().use { assertEquals(200, it.code) }
             assertTrue(received.await(3, TimeUnit.SECONDS))
             assertEquals("周杰伦", submitted?.get("q"))
         } finally { phone.close() }
@@ -6244,6 +6251,7 @@ class CoreTest {
             // 1. Remote HTML uses a per-session CSP nonce (no 'unsafe-inline' in script-src)
             client.newCall(Request.Builder().url(phone.url).build()).execute().use { res ->
                 assertEquals(200, res.code)
+                assertEquals("no-referrer", res.header("Referrer-Policy"))
                 val csp = res.header("Content-Security-Policy").orEmpty()
                 val scriptSrc = csp.split(';').firstOrNull { it.trim().startsWith("script-src") }.orEmpty()
                 assertTrue("Expected nonce in script-src, got: $csp", scriptSrc.contains("'nonce-"))
@@ -6251,6 +6259,7 @@ class CoreTest {
                 val nonce = scriptSrc.substringAfter("'nonce-").substringBefore("'")
                 val html = res.body!!.string()
                 assertTrue(html.contains("<script nonce=\"$nonce\">"))
+                assertTrue(html.contains("""<meta name="referrer" content="no-referrer">"""))
                 assertFalse(html.contains("{{nonce}}"))
             }
 
