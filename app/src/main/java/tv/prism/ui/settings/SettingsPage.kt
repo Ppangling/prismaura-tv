@@ -36,8 +36,8 @@ import kotlinx.coroutines.launch
 import tv.prism.BuildConfig
 import tv.prism.ui.LocalDeviceProfile
 import tv.prism.ui.currentPrismViewport
+import tv.prism.ui.playback.CLEAN_LYRICS_HINT
 import tv.prism.ui.playback.GalleryStyle
-import tv.prism.ui.playback.LYRIC_HEADING_HINT
 import tv.prism.ui.playback.lyricFontLevels
 import tv.prism.ui.rememberInTouchMode
 import tv.prism.ui.requestKeyboardModeIfRemote
@@ -861,11 +861,11 @@ internal fun LyricsSettings(
         SettingsChoiceRow("字号", levels, lyricFontLevel, { updatePreference("lyricFontLevel", it) }, edgeToRail.rememberFocus(bodyFocusMemory))
         SettingsDivider()
         PrismSwitchRow(
-            "隐藏片头信息",
+            "纯净歌词",
             hideHeading,
             { updatePreference("hideHeading", it.toString()) },
             edgeToRail.rememberFocus(bodyFocusMemory),
-            description = LYRIC_HEADING_HINT,
+            description = CLEAN_LYRICS_HINT,
         )
         SettingsDivider()
         PrismSwitchRow(

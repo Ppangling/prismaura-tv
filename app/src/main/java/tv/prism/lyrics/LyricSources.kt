@@ -24,7 +24,9 @@ internal data class LyricPayload(
     val romanization: String = "",
 ) {
     val hasContent: Boolean get() = text.isNotBlank() || !timedLines.isNullOrEmpty()
-    fun lines() = timedLines ?: Lyrics.parse(text, translation, romanization)
+    // A credits-only response cannot win against a source with real lyrics.
+    fun lines() = (timedLines ?: Lyrics.parse(text, translation, romanization))
+        .takeIf { lines -> lines.any { !it.isCredit } }.orEmpty()
 }
 
 internal sealed interface LyricLookup {
@@ -105,7 +107,7 @@ internal object LyricSources {
             if (payload == null || lines.isEmpty()) {
                 LyricLookup.Missing
             } else {
-                val ranked = if (lines.any { !it.words.isNullOrEmpty() }) payload.copy(score = payload.score + 100) else payload
+                val ranked = if (lines.any { !it.isCredit && !it.words.isNullOrEmpty() }) payload.copy(score = payload.score + 100) else payload
                 remember(id, song, ranked)
                 LyricLookup.Found(ranked)
             }
@@ -269,7 +271,7 @@ internal object LyricSources {
             NETEASE_REFERER,
         ) ?: return null
         val wordTimed = lyric.optJSONObject("yrc")?.optString("lyric").orEmpty()
-        val text = wordTimed.takeIf { Lyrics.parse(it).any { line -> !line.words.isNullOrEmpty() } }
+        val text = wordTimed.takeIf { Lyrics.parse(it).any { line -> !line.isCredit && !line.words.isNullOrEmpty() } }
             ?: lyric.optJSONObject("lrc")?.optString("lyric").orEmpty()
         if (text.isBlank()) return null
         return LyricPayload(

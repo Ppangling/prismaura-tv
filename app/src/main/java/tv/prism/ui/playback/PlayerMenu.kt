@@ -74,7 +74,7 @@ import tv.prism.ui.widgets.viewportScrollFade
 internal enum class RowKind { Step, Open, Toggle, Select }
 internal enum class MenuHeaderFocus { None, Back, Close }
 
-internal const val LYRIC_HEADING_HINT = "略过开头重复的歌名和歌手"
+internal const val CLEAN_LYRICS_HINT = "自动隐藏歌名、歌手、制作人员及版权声明等非歌词内容"
 
 private fun calibrationText(ms: Long): String =
     if (ms == 0L) "0.0s" else "%+.1fs".format(ms / 1000f)
@@ -299,7 +299,8 @@ internal fun PlayerMenu(
                 canUp = fontIdx < lyricFontLevels.lastIndex,
             ),
         )
-        add(MenuEntry("heading", "隐藏片头信息", "", false, RowKind.Toggle, on = hideHeading, icon = "eyeOff"))
+        add(MenuEntry("heading", "纯净歌词", "", false, RowKind.Toggle, on = hideHeading,
+            icon = "eyeOff", subtitle = "隐藏歌名、歌手、制作署名和版权声明"))
         add(MenuEntry("sub", "翻译与注音", "", false, RowKind.Toggle, on = subLyrics, icon = "layers"))
         val currentSource = lyricSourceLabel.ifBlank {
             if (lyricSource.isBlank()) "自动" else LyricSources.label(lyricSource)

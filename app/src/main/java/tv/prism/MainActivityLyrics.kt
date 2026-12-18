@@ -105,9 +105,9 @@ internal fun lyricQualityRank(
             tier = if (instrumental) LyricQualityTier.INSTRUMENTAL else LyricQualityTier.EMPTY,
         )
     }
-    val hasWords = lines.any { !it.words.isNullOrEmpty() }
+    val hasWords = lines.any { !it.isCredit && !it.words.isNullOrEmpty() }
     val hasTimed = lines.any { it.isTimed }
-    val hasSupporting = lines.any { it.supportingLines.isNotEmpty() }
+    val hasSupporting = lines.any { !it.isCredit && it.supportingLines.isNotEmpty() }
     val tier = when {
         hasWords -> LyricQualityTier.WORD_TIMED
         hasTimed -> LyricQualityTier.TIMED
@@ -425,7 +425,7 @@ internal suspend fun MainActivity.getPluginLyric(
     val structured = if (linesArray != null) {
         withContext(Dispatchers.Default) {
             Lyrics.parseStructured(linesArray, translation, romanization)
-        }.takeIf { it.isNotEmpty() }
+        }.takeIf { lines -> lines.any { !it.isCredit } }
     } else null
     if (structured == null && rawLrc.isBlank()) return null
     return LyricPayload(

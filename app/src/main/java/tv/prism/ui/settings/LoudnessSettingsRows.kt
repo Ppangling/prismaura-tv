@@ -23,6 +23,6 @@ internal fun LoudnessSettingsRows(
         enabled,
         { updatePreference("loudnessNormalization", it.toString()) },
         edgeToRail.rememberFocus(bodyFocusMemory),
-        description = "减少不同歌曲之间的音量落差",
+        description = "减少切歌时的音量落差，效果因音源而异",
     )
 }

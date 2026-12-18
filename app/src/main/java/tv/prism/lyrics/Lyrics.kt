@@ -40,6 +40,9 @@ data class LyricLine(
     val duetRole: LyricDuetRole? = null,
     val speakerLabel: String? = null,
 ) {
+    // Classify during parsing. Keep the line so switching the display preference needs no new lookup.
+    internal val isCredit = Lyrics.isCredit(text)
+
     /** A plain-text track has no playback position, even on its first line. */
     val isTimed: Boolean get() = timeMs != UNTIMED
 
@@ -102,6 +105,18 @@ internal fun List<LyricLine>.lineIndexAt(ms: Long): Int {
 private val headingSeparator = Regex("""\s*[-－–—]\s*""")
 private val performerAlias = Regex("""^(.+?)\s*[(（]([^()（）]+)[)）]$""")
 
+internal fun List<LyricLine>.forDisplay(clean: Boolean, title: String, artist: String): List<LyricLine> {
+    if (!clean) return this
+    return mapNotNull { line ->
+        if (line.isCredit) return@mapNotNull null
+        val translation = line.translation?.takeUnless(Lyrics::isCredit)
+        val romanization = line.romanization?.takeUnless(Lyrics::isCredit)
+        val extra = line.additionalLines.filterNot(Lyrics::isCredit)
+        if (translation == line.translation && romanization == line.romanization && extra == line.additionalLines) line
+        else line.copy(translation = translation, romanization = romanization, additionalLines = extra)
+    }.withoutOpeningHeading(title, artist)
+}
+
 internal fun List<LyricLine>.withoutOpeningHeading(title: String, artist: String): List<LyricLine> {
     val first = firstOrNull() ?: return this
     if (size < 2 || first.timeMs > 2000 || !first.words.isNullOrEmpty() ||
@@ -155,7 +170,7 @@ object Lyrics {
         """^(?:酷狗音乐|QQ音乐|网易云音乐|汽水音乐|腾讯音乐人)(?:\s*[:：\-·\|]|$)|(?:酷狗音乐|QQ音乐|网易云音乐|汽水音乐|腾讯音乐人)\s*(?:出品|版权|歌词|制作|提供)""",
         RegexOption.IGNORE_CASE,
     )
-    private fun isCredit(text: String): Boolean {
+    internal fun isCredit(text: String): Boolean {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return false
         if (copyrightDisclaimerRe.containsMatchIn(trimmed) || platformWatermarkRe.containsMatchIn(trimmed)) {
@@ -222,13 +237,14 @@ object Lyrics {
         val rows = mutableListOf<LyricLine>()
         for (line in lineTerminator.splitToSequence(text).take(MAX_LRC_LINES)) {
             val value = line.trim()
-            if (value.isEmpty() || value.startsWith("{") || lrcMetadata.matches(value) || isCredit(value)) continue
+            if (value.isEmpty() || value.startsWith("{") || lrcMetadata.matches(value)) continue
             // Never expose rejected or over-limit timing markup as plain text.
             if (leadingTimeTag.containsMatchIn(value) || stamp.containsMatchIn(value) ||
                 msHeader.containsMatchIn(value) || wordTag.containsMatchIn(value)) return emptyList()
             if (value.length <= MAX_STRUCTURED_TEXT_LENGTH) rows += LyricLine(UNTIMED, value)
         }
-        if (rows.size == 1 && isInstrumentalLyric(rows.first().text)) return emptyList()
+        val onlyVocal = rows.singleOrNull { !it.isCredit }
+        if (onlyVocal != null && isInstrumentalLyric(onlyVocal.text)) return emptyList()
         return rows
     }
 
@@ -256,7 +272,7 @@ object Lyrics {
             if (usage.length > MAX_STRUCTURED_TOTAL_TEXT_LENGTH || usage.scanned > MAX_STRUCTURED_SCANNED_SEGMENTS) {
                 return emptyList()
             }
-            if (line != null && !isCredit(line.text)) parsed.add(line)
+            if (line != null) parsed.add(line)
         }
         if (parsed.isEmpty()) return emptyList()
 
@@ -267,16 +283,16 @@ object Lyrics {
         }
         val sorted = segmentNormalized.sortedBy { it.timeMs }.toMutableList()
         // Background vocals never receive top-level overlays. Only promote them for navigation.
-        if (sorted.all { it.isBackground }) return sorted.map { it.copy(isBackground = false) }
+        if (sorted.all { it.isCredit || it.isBackground }) return sorted.map { it.copy(isBackground = false) }
         var remainingBudget = MAX_STRUCTURED_TOTAL_TEXT_LENGTH - sorted.sumOf {
             it.text.length + (it.translation?.length ?: 0) + (it.romanization?.length ?: 0)
         }
         val trimmedTrans = translation.trim()
-        if (trimmedTrans.isNotEmpty() && sorted.none { it.translation != null }) {
+        if (trimmedTrans.isNotEmpty() && sorted.none { !it.isCredit && it.translation != null }) {
             remainingBudget = mergeStructuredTopLevel(sorted, trimmedTrans, isRomanization = false, remainingBudget)
         }
         val trimmedRoma = romanization.trim()
-        if (trimmedRoma.isNotEmpty() && sorted.none { it.romanization != null }) {
+        if (trimmedRoma.isNotEmpty() && sorted.none { !it.isCredit && it.romanization != null }) {
             mergeStructuredTopLevel(sorted, trimmedRoma, isRomanization = true, remainingBudget)
         }
         return sorted
@@ -403,7 +419,11 @@ object Lyrics {
         initialBudget: Int,
     ): Int {
         var remaining = initialBudget
-        val targets = lines.indices.filter { !lines[it].isBackground }
+        // Keep credit overlays paired with credits, never with a nearby vocal.
+        val targets = lines.indices.filter { idx ->
+            val line = lines[idx]
+            !line.isBackground && (if (isRomanization) line.romanization else line.translation) == null
+        }
         if (targets.isEmpty() || remaining <= 0) return remaining
 
         fun assign(lineIdx: Int, value: String): Boolean {
@@ -417,29 +437,28 @@ object Lyrics {
         val timedLines = parseLines(topLevel)
         val hasTagSyntax = topLevel.split(lineTerminator).any { leadingTimeTag.containsMatchIn(it) }
         if (timedLines.isEmpty() && !hasTagSyntax) {
-            val plainRows = topLevel.split(lineTerminator)
-                .map { it.trim('\uFEFF', ' ', '\t') }
-                .filter { it.isNotEmpty() && !it.startsWith("{") && !lrcMetadata.matches(it) && !isCredit(it) }
-            for (ordinal in plainRows.indices) {
-                val targetIdx = targets.getOrNull(ordinal) ?: break
-                val text = plainRows[ordinal]
-                if (text.length <= MAX_STRUCTURED_TEXT_LENGTH && !assign(targetIdx, text)) {
-                    break
-                }
+            val (credits, vocals) = targets.partition { lines[it].isCredit }
+            val creditTargets = credits.iterator()
+            val vocalTargets = vocals.iterator()
+            for (row in topLevel.splitToSequence(lineTerminator)) {
+                val text = row.trim('\uFEFF', ' ', '\t')
+                if (text.isEmpty() || text.startsWith("{") || lrcMetadata.matches(text)) continue
+                val matching = if (isCredit(text)) creditTargets else vocalTargets
+                if (!matching.hasNext()) continue
+                val targetIdx = matching.next()
+                if (text.length <= MAX_STRUCTURED_TEXT_LENGTH && !assign(targetIdx, text)) break
             }
             return remaining
         }
 
-        val queues = LinkedHashMap<Long, ArrayDeque<String>>()
+        val credits = mutableMapOf<Long, ArrayDeque<String>>()
+        val vocals = mutableMapOf<Long, ArrayDeque<String>>()
         var unused = 0
         for (source in timedLines) {
-            if (source.text.isBlank() || source.text.length > MAX_STRUCTURED_TEXT_LENGTH || isCredit(source.text)) continue
+            if (source.text.isBlank() || source.text.length > MAX_STRUCTURED_TEXT_LENGTH) continue
+            val queues = if (source.isCredit) credits else vocals
             queues.getOrPut(source.timeMs) { ArrayDeque() }.addLast(source.text)
             unused++
-        }
-        fun takeAt(ms: Long): String? {
-            val q = queues[ms] ?: return null
-            return if (q.isEmpty()) null else q.removeFirst()
         }
 
         var pending = targets
@@ -447,8 +466,10 @@ object Lyrics {
             if (pending.isEmpty() || unused <= 0) break
             val unmatched = ArrayList<Int>(pending.size)
             for (targetIdx in pending) {
-                val start = lines[targetIdx].timeMs
-                val picked = takeAt(start - gap) ?: (if (gap > 0L) takeAt(start + gap) else null)
+                val line = lines[targetIdx]
+                val queues = if (line.isCredit) credits else vocals
+                val picked = queues[line.timeMs - gap]?.removeFirstOrNull()
+                    ?: if (gap > 0L) queues[line.timeMs + gap]?.removeFirstOrNull() else null
                 if (picked == null) {
                     unmatched.add(targetIdx)
                     continue
@@ -470,13 +491,22 @@ object Lyrics {
         if (translated.isEmpty() && romanized.isEmpty()) return lines
         fun match(track: List<LyricLine>, line: LyricLine, index: Int): LyricLine? {
             if (track.isEmpty()) return null
-            if (!line.isTimed || !track.first().isTimed) return track.getOrNull(ordinals?.get(line.timeMs) ?: index)
+            if (!line.isTimed || !track.first().isTimed) return track.getOrNull(index)
             return track.minByOrNull { kotlin.math.abs(it.timeMs - line.timeMs) }
                 ?.takeIf { kotlin.math.abs(it.timeMs - line.timeMs) <= 150 }
         }
-        return lines.mapIndexed { index, line ->
-            val transMatch = match(translated, line, index)
-            val romaMatch = match(romanized, line, index)
+        // Credits never consume a translation or romanization intended for a vocal line.
+        val (creditTranslations, translations) = translated.partition { it.isCredit }
+        val (creditReadings, readings) = romanized.partition { it.isCredit }
+        var creditIndex = 0
+        var vocalIndex = 0
+        return lines.map { line ->
+            val index = if (line.isCredit) creditIndex++ else {
+                val ordinal = vocalIndex++
+                ordinals?.get(line.timeMs) ?: ordinal
+            }
+            val transMatch = match(if (line.isCredit) creditTranslations else translations, line, index)
+            val romaMatch = match(if (line.isCredit) creditReadings else readings, line, index)
             val nextTranslation = transMatch?.text ?: line.translation
             val nextRomanization = romaMatch?.text ?: line.romanization
             val extra = (line.supportingLines +
@@ -493,11 +523,14 @@ object Lyrics {
     }
 
     private fun groupLines(lines: List<LyricLine>): List<LyricLine> = lines
-        .filter { it.text.isNotBlank() && !isCredit(it.text) }
-        .sortedBy { it.timeMs }.groupBy { it.timeMs }.values.map { group ->
-            val main = group.firstOrNull { !it.words.isNullOrEmpty() } ?: group.first()
-            main.copy(endMs = group.mapNotNull { it.knownEndMs }.maxOrNull(),
-                additionalLines = group.flatMap { listOf(it.text) + it.supportingLines }
+        .filter { it.text.isNotBlank() }
+        .sortedBy { it.timeMs }.groupBy { it.timeMs }.values.flatMap { rows ->
+            // A credit at the same instant must never replace the sung line or become its translation.
+            val (credits, vocals) = rows.partition { it.isCredit }
+            if (vocals.isEmpty()) return@flatMap credits
+            val main = vocals.firstOrNull { !it.words.isNullOrEmpty() } ?: vocals.first()
+            credits + main.copy(endMs = vocals.mapNotNull { it.knownEndMs }.maxOrNull(),
+                additionalLines = vocals.flatMap { listOf(it.text) + it.supportingLines }
                 .filter { it != main.text && it != main.translation && it != main.romanization }.distinct())
         }
 
@@ -510,7 +543,7 @@ object Lyrics {
         var ordinal = 0
         raw.lineSequence().take(MAX_LRC_LINES).forEach { line ->
             val row = parseLine(line, adjustment)
-            if (ordinals != null && row.any { it.text.isNotBlank() && !isCredit(it.text) }) {
+            if (ordinals != null && row.any { it.text.isNotBlank() && !it.isCredit }) {
                 var inserted = false
                 row.forEach {
                     if (it.timeMs !in ordinals) {

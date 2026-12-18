@@ -67,6 +67,7 @@ import tv.prism.updates.compareVersions
 import tv.prism.ui.playback.lyricWordProgress
 import tv.prism.ui.widgets.isValidArtworkUrl
 import tv.prism.ui.widgets.resolveCollectionArtworks
+import tv.prism.lyrics.forDisplay
 import tv.prism.lyrics.lineIndexAt
 import tv.prism.playback.qualityAttempts
 import tv.prism.playback.qualityOptions
@@ -1359,7 +1360,7 @@ class CoreTest {
             [00:06.00]曲终人散
             [00:07.00]
             没有时间戳
-        """.trimIndent().replace("\\uFEFF", "\uFEFF"))
+        """.trimIndent().replace("\\uFEFF", "\uFEFF")).forDisplay(clean = true, title = "", artist = "")
         assertEquals(listOf(0L, 2140L, 2845L, 5800L, 61800L), result.map { it.timeMs })
         assertEquals(listOf("零", "二", "Hello world", "曲终人散", "Hello world"), result.map { it.text })
         assertTrue(result.all { it.words == null && it.translation == null })

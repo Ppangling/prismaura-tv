@@ -13,13 +13,39 @@ import org.junit.Test
 import java.io.IOException
 
 class LyricsUnitTest {
+    private fun List<LyricLine>.cleaned() = forDisplay(clean = true, title = "", artist = "")
+
+    @Test
+    fun cleanLyricsSwitchRestoresCreditsHeadingAndWatermarkFromTheSamePayload() {
+        val payload = LyricPayload("""
+            [00:00]作词：甲
+            [00:00]歌手甲 - 测试曲
+            [00:01]未经著作权人许可，不得翻唱
+            [00:05]作曲：乙
+            [00:05]第一句
+            [00:10]第二句
+            [00:15]酷狗音乐 - 歌词提供
+        """.trimIndent(), translation = "[00:05]Composed by: B\n[00:05]First\n[00:10]Second")
+        val parsed = payload.lines()
+        val clean = parsed.forDisplay(true, "测试曲", "歌手甲")
+        assertEquals(listOf("第一句", "第二句"), clean.map { it.text })
+        assertEquals(listOf("First", "Second"), clean.map { it.translation })
+        val restored = parsed.forDisplay(false, "测试曲", "歌手甲")
+        assertEquals(listOf("作词：甲", "歌手甲 - 测试曲", "未经著作权人许可，不得翻唱", "作曲：乙",
+            "第一句", "第二句", "酷狗音乐 - 歌词提供"), restored.map { it.text })
+        assertEquals("Composed by: B", restored[3].translation)
+        assertEquals("第一句", restored[restored.lineIndexAt(5000)].text)
+        assertEquals(clean, restored.forDisplay(true, "测试曲", "歌手甲"))
+        assertTrue(LyricPayload("[00:00]作词：甲").lines().isEmpty())
+    }
+
     @Test
     fun untimedLyricsRemainReadableWithoutPlaybackCuesOrActiveLines() {
         val lines = Lyrics.parse(
             "\uFEFF[ti:Demo]\r\n作词：Someone\r\n甲\n\n乙\n甲",
             translation = "First\nSecond\nThird",
             romanization = "jia\nyi\njia",
-        )
+        ).cleaned()
         assertEquals(listOf("甲", "乙", "甲"), lines.map { it.text })
         assertEquals(listOf("Second", "yi"), lines[1].supportingLines)
         assertTrue(lines.none { it.isTimed })
@@ -34,7 +60,7 @@ class LyricsUnitTest {
             "[00:00]作曲：Someone\n[00:01][00:03]甲\n[00:02]乙",
             translation = "First\nSecond",
             romanization = "[00:02.1]yi",
-        )
+        ).cleaned()
         assertEquals(listOf("First", "Second", "First"), lines.map { it.translation })
         assertEquals(listOf(null, "yi", null), lines.map { it.romanization })
         assertEquals(2, lines.lineIndexAt(3_000L))
@@ -65,7 +91,7 @@ class LyricsUnitTest {
         val translation = "[00:01.55]Song ends and people part\n[00:20.50]Chorus translation"
         val romanization = "[00:01.50]qu zhong ren san"
 
-        val lines = Lyrics.parse(raw, translation = translation, romanization = romanization)
+        val lines = Lyrics.parse(raw, translation = translation, romanization = romanization).cleaned()
 
         // Credit lines filtered out, "曲终人散" kept with +500ms offset -> 1500ms.
         assertEquals(3, lines.size)
@@ -92,7 +118,7 @@ class LyricsUnitTest {
     }
 
     @Test
-    fun parseStripsExpandedCreditsEnglishMetaAndPlatformWatermarksWithoutFalsePositives() {
+    fun cleanLyricsStripsExpandedCreditsEnglishMetaAndPlatformWatermarksWithoutFalsePositives() {
         val raw = """
             [00:00.00]填词 - 方文山
             [00:00.10]谱曲：周杰伦
@@ -110,7 +136,7 @@ class LyricsUnitTest {
             [00:05.00]X-Men never fade away
             [00:08.00]一曲相思寄明月
         """.trimIndent()
-        val lines = Lyrics.parse(raw)
+        val lines = Lyrics.parse(raw).cleaned()
         assertEquals(
             listOf("曲终人散后我依然记得", "X-Men never fade away", "一曲相思寄明月"),
             lines.map { it.text },
@@ -528,7 +554,7 @@ class LyricsUnitTest {
     }
 
     @Test
-    fun parseStructuredFiltersProductionCreditsAndWatermarks() {
+    fun cleanStructuredLyricsFilterProductionCreditsAndWatermarks() {
         val raw = JSONArray()
             .put(JSONObject().put("start", 100).put("original", "作词：Kuang Yu / 王力宏"))
             .put(JSONObject().put("start", 500).put("original", "作曲：王力宏"))
@@ -537,12 +563,12 @@ class LyricsUnitTest {
             .put(JSONObject().put("start", 3_000).put("original", "举头望无尽灰云"))
             .put(JSONObject().put("start", 7_000).put("original", "那季节叫做寂寞"))
 
-        val lines = Lyrics.parseStructured(raw)
+        val lines = Lyrics.parseStructured(raw).cleaned()
         assertEquals(listOf("举头望无尽灰云", "那季节叫做寂寞"), lines.map { it.text })
     }
 
     @Test
-    fun parseStructuredFiltersCreditsFromTopLevelPlainAndTimedOverlays() {
+    fun cleanStructuredLyricsFilterCreditsFromTopLevelPlainAndTimedOverlays() {
         val rawPlain = JSONArray()
             .put(JSONObject().put("start", 0).put("original", "作词：方文山"))
             .put(JSONObject().put("start", 500).put("original", "作曲：周杰伦"))
@@ -563,11 +589,14 @@ class LyricsUnitTest {
             na ji jie jiao zuo ji mo
         """.trimIndent()
 
-        val plainMerged = Lyrics.parseStructured(
+        val withCredits = Lyrics.parseStructured(
             lines = rawPlain,
             translation = plainTranslation,
             romanization = plainRomanization,
         )
+        assertEquals("Lyrics by: Vincent Fang", withCredits[1].translation)
+        assertEquals("作曲：周杰伦", withCredits[1].romanization)
+        val plainMerged = withCredits.cleaned()
         assertEquals(listOf("举头望无尽灰云", "那季节叫做寂寞"), plainMerged.map { it.text })
         assertEquals(
             listOf("Looking up at endless gray clouds", "That season is called loneliness"),
@@ -588,7 +617,9 @@ class LyricsUnitTest {
             [00:05.00]Floating since the year I was born
         """.trimIndent()
 
-        val timedMerged = Lyrics.parseStructured(rawTimed, translation = timedTranslation)
+        val timed = Lyrics.parseStructured(rawTimed, translation = timedTranslation)
+        assertEquals("作词：方文山", timed.first().translation)
+        val timedMerged = timed.cleaned()
         assertEquals(listOf("故事的小黄花", "从出生那年就飘着"), timedMerged.map { it.text })
         assertNull(timedMerged[0].translation)
         assertEquals("Floating since the year I was born", timedMerged[1].translation)

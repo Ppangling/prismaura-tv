@@ -1350,11 +1350,11 @@ class PointerAndTouchAdaptTest {
             delay(280)
             tapRow("更多")
             tapRow("歌词")
-            label("隐藏片头信息")
+            label("纯净歌词")
             val originalHeading = host.activity.hideHeading
             val originalSub = host.activity.subLyrics
             repeat(2) { index ->
-                tapRow("隐藏片头信息")
+                tapRow("纯净歌词")
                 await<Boolean>("heading toggle touch ${index + 1}") {
                     true.takeIf { host.activity.hideHeading == if (index == 0) !originalHeading else originalHeading }
                 }
@@ -1686,7 +1686,7 @@ class PointerAndTouchAdaptTest {
             assertTrue(nodes().none { it.text?.toString() in setOf("关闭菜单", "返回上一级") })
 
             tapNode("歌词")
-            label("隐藏片头信息")
+            label("纯净歌词")
             label("返回上一级")
             label("关闭菜单")
             assertTrue(nodes().none { it.text?.toString() in setOf("关闭菜单", "返回上一级") })

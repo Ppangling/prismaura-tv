@@ -37,8 +37,8 @@ import tv.prism.catalog.Discovery
 import tv.prism.catalog.warmSearchMatcher
 import tv.prism.library.SavedSubject
 import tv.prism.library.Song
+import tv.prism.lyrics.forDisplay
 import tv.prism.lyrics.withDuetAnnotations
-import tv.prism.lyrics.withoutOpeningHeading
 import tv.prism.sources.*
 import tv.prism.ui.home.HomePlaylistOrigin
 import tv.prism.ui.widgets.*
@@ -124,7 +124,7 @@ internal fun MainActivity.PrismApp() {
     val visibleLyrics = remember(lyrics, hideHeading, track, lyricsMatchCurrentTrack) {
         if (!lyricsMatchCurrentTrack) emptyList()
         else {
-            val base = if (hideHeading && track != null) lyrics.withoutOpeningHeading(track.title, track.artist) else lyrics
+            val base = lyrics.forDisplay(hideHeading, track?.title.orEmpty(), track?.artist.orEmpty())
             base.withDuetAnnotations(track?.artist.orEmpty())
         }
     }
