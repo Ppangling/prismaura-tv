@@ -101,11 +101,10 @@ data class Plugin(
             .filter { it.isNotBlank() }
             .distinct()
     val name get() = metadata.optString("platform", "未知插件")
-    val platform get() = SourcePlatforms.get(id) ?: MusicPlatform.identify(name, metadata.optString("name"), url)
-    /* Plugins name themselves inconsistently ("QQ_music", "qqmusic", "QQ音乐"). The platform is
-       the identity users recognise; anything unknown is at least made readable. */
+    private val identifiedPlatform get() = MusicPlatform.identify(name, metadata.optString("name"), url)
+    val platform get() = SourcePlatforms.get(id) ?: identifiedPlatform
     val displayName: String get() {
-        val detected = platform
+        val detected = SourcePlatforms.forLabel(id, identifiedPlatform)
         val title = when (detected) {
             MusicPlatform.AGGREGATE, MusicPlatform.SUBSONIC -> metadata.optString("name").ifBlank { name }
             MusicPlatform.OTHER -> name

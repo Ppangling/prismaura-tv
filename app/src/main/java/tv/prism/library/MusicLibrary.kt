@@ -24,6 +24,7 @@ import tv.prism.AppPreferences
 import tv.prism.sources.MusicPlatform
 import tv.prism.sources.PlaylistCovers
 import tv.prism.sources.Plugins
+import tv.prism.sources.SourcePlatforms
 import tv.prism.sources.isCredentialKey
 import tv.prism.updates.AppUpdates
 
@@ -83,18 +84,19 @@ data class Song(
     @Transient private var cachedExplicitPlatform: MusicPlatform? = null
     @Transient private var cachedSourceNamePlatform: MusicPlatform? = null
 
-    val platform: MusicPlatform get() {
-        val explicit = cachedExplicitPlatform ?: MusicPlatform.identify(
-            data.optString("source"),
-            data.optString("platform"),
-            data.optJSONObject("_rawData")?.optString("source").orEmpty(),
-            data.optString("url"),
-        ).also { cachedExplicitPlatform = it }
-        if (explicit != MusicPlatform.OTHER) return explicit
-        return tv.prism.sources.SourcePlatforms.get(pluginId)
-            ?: (cachedSourceNamePlatform ?: MusicPlatform.identify(sourceName).also { cachedSourceNamePlatform = it })
-    }
-    val sourceLabel get() = when (val detected = platform) {
+    private val explicitPlatform get() = cachedExplicitPlatform ?: MusicPlatform.identify(
+        data.optString("source"),
+        data.optString("platform"),
+        data.optJSONObject("_rawData")?.optString("source").orEmpty(),
+        data.optString("url"),
+    ).also { cachedExplicitPlatform = it }
+    private val sourceNamePlatform get() = cachedSourceNamePlatform
+        ?: MusicPlatform.identify(sourceName).also { cachedSourceNamePlatform = it }
+    val platform get() = explicitPlatform.takeUnless { it == MusicPlatform.OTHER }
+        ?: SourcePlatforms.get(pluginId) ?: sourceNamePlatform
+    private val labelPlatform get() = explicitPlatform.takeUnless { it == MusicPlatform.OTHER }
+        ?: SourcePlatforms.forLabel(pluginId, sourceNamePlatform)
+    val sourceLabel get() = when (val detected = labelPlatform) {
         MusicPlatform.OTHER, MusicPlatform.SUBSONIC -> sourceName
             .ifBlank { data.optString("platform") }
             .ifBlank { data.optString("source") }

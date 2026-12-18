@@ -34,6 +34,10 @@ object SourcePlatforms {
     }
 
     fun get(pluginId: String): MusicPlatform? = overrides[pluginId]
+    // Manual platform selection supplies a missing label, but never renames a known source.
+    internal fun forLabel(pluginId: String, identified: MusicPlatform): MusicPlatform =
+        if (identified == MusicPlatform.OTHER) get(pluginId) ?: identified else identified
+
     internal fun snapshot(): Map<String, MusicPlatform> = overrides.toMap()
 
     fun set(pluginId: String, platform: MusicPlatform?) {
