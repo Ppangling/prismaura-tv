@@ -592,8 +592,7 @@ internal fun PluginConfig(
                         ChoicePopup(
                             platforms,
                             platforms.indexOf(SourcePlatforms.get(plugin.id)),
-                            label = { it?.choiceLabel ?: "自动识别" },
-                            labelMaxLines = 2,
+                            label = { it?.label ?: "自动识别" },
                             onDismiss = { closePlatforms() },
                             onSelect = {
                                 closePlatforms()

@@ -337,9 +337,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
                     )
                 }
                 .forEach { p ->
-                    put(JSONObject().put("id", p.id).put("label", p.label).putPlatformIcon(p).apply {
-                        if (p.choiceLabel != p.label) put("choiceLabel", p.choiceLabel)
-                    })
+                    put(JSONObject().put("id", p.id).put("label", p.label).putPlatformIcon(p))
                 }
         }
         json.put("maxPluginBytes", Plugins.MAX_SCRIPT)

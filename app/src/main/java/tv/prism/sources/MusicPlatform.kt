@@ -43,7 +43,7 @@ object SourcePlatforms {
 }
 
 /** IDs from MusicFree items, common aliases, and source URLs map to a single display identity. */
-enum class MusicPlatform(val id: String, val label: String, val icon: Int?, val choiceLabel: String = label) {
+enum class MusicPlatform(val id: String, val label: String, val icon: Int?) {
     QQ("qqmusic", "QQ音乐", R.drawable.platform_qqmusic),
     NETEASE("netease", "网易云音乐", R.drawable.platform_netease),
     KUGOU("kugou", "酷狗音乐", R.drawable.platform_kugou),
@@ -64,7 +64,7 @@ enum class MusicPlatform(val id: String, val label: String, val icon: Int?, val 
     STREETVOICE("streetvoice", "StreetVoice", R.drawable.platform_streetvoice),
     MISSEVAN("missevan", "猫耳FM", R.drawable.platform_missevan),
     QINGTING("qingting", "蜻蜓FM", R.drawable.platform_qingting),
-    SUBSONIC("subsonic", "OpenSubsonic", R.drawable.platform_subsonic, "OpenSubsonic / Navidrome"),
+    SUBSONIC("subsonic", "OpenSubsonic", R.drawable.platform_subsonic),
     AGGREGATE("aggregate", "聚合音源", null),
     LOCAL("local", "本地音乐", null),
     CUSTOM("custom", "自建歌单", null),

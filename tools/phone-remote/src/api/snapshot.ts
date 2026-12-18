@@ -234,7 +234,7 @@ export interface RemoteSnapshot {
   homeShelves?: RemoteHomeShelf[];
   maxPluginBytes?: number;
   maxManifestBytes?: number;
-  platformChoices?: (RemoteChoice & { choiceLabel?: string; platformIcon?: string })[];
+  platformChoices?: (RemoteChoice & { platformIcon?: string })[];
   subscriptions?: string[];
   subscriptionDescriptions?: Record<string, string>;
   importTarget?: string;
