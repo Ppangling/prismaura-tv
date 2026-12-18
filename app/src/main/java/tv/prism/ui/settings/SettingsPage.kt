@@ -205,7 +205,9 @@ internal fun SettingsPage(
             val renderSectionItems = @Composable { horizontal: Boolean ->
                 displaySections.forEachIndexed { index, section ->
                     if (!horizontal && index > 0 && section in setOf("推荐", "首页布局", "手机遥控与聚会")) {
-                        Spacer(Modifier.height(10.dp))
+                        Box(Modifier.fillMaxWidth().height(10.dp), contentAlignment = Alignment.Center) {
+                            SettingsDivider()
+                        }
                     }
                     val icon = when (section) {
                         "外观", "外观与护屏" -> "palette"
