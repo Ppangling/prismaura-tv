@@ -10,6 +10,9 @@ import tv.prism.catalog.mergeBrowseDetailMetadata
 import tv.prism.library.LibraryBackup
 import tv.prism.library.Song
 import tv.prism.partySearchFor
+import tv.prism.startPhoneSearch
+import tv.prism.submitPhoneSearch
+import tv.prism.loadMorePhoneSearch
 import tv.prism.setPhoneQueueOffset
 import tv.prism.remote.PhoneRemoteCommands
 import tv.prism.remote.RemoteSessionHandlers
@@ -247,33 +250,15 @@ internal fun MainActivity.openPhoneRemoteHub(
                 },
             ),
             search = PhoneRemoteCommands.Search(
-                start = { clientId, query ->
-                    if (effectivePartyMode()) {
-                        partySearch(clientId, query)
-                    } else {
-                        check(contentTasks.values.none { it.running }) { "请等待当前导入或音源操作完成" }
-                        searchViewModel.editDraft(query)
-                        playerOpen = false
-                        page = "search"
-                        search(query)
-                    }
-                },
+                submit = { clientId, request -> submitPhoneSearch(clientId, effectivePartyMode(), request) },
+                start = { clientId, query -> startPhoneSearch(clientId, effectivePartyMode(), query) },
                 select = { clientId, generation, key, play, next, guest ->
                     selectSearchResult(clientId, generation, key, play, next, guest)
                 },
                 selectWithResult = { clientId, generation, key, play, next, guest ->
                     selectSearchResult(clientId, generation, key, play, next, guest)
                 },
-                more = { clientId ->
-                    if (effectivePartyMode()) {
-                        val ps = partySearchFor(clientId)
-                        check(!ps.busy && ps.nextPages.isNotEmpty()) { "当前无法加载更多" }
-                        partySearch(clientId, ps.term, append = true)
-                    } else {
-                        check(!searchBusy && hasMore && searchType == "music") { "当前无法加载更多" }
-                        search(searchTerm, append = true, focusResults = false)
-                    }
-                },
+                more = { clientId -> loadMorePhoneSearch(clientId, effectivePartyMode()) },
                 type = ::changePhoneSearchType,
                 source = { clientId, id -> if (effectivePartyMode()) changePartySearchSource(clientId, id) else changePhoneSearchSource(id) },
             ),

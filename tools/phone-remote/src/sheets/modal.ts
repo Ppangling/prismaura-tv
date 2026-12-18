@@ -571,7 +571,7 @@ export function showSongActions(key: string){
 }
 /* 音源范围是多选：点一个就切换一个，抽屉不关，收起时才看到结果。 */
 export function showSources(){
-  var chosen = (sessionState.snapshot && sessionState.snapshot.searchSources) || [];
+  var chosen = searchState.sources;
   var enabled = ((sessionState.snapshot && sessionState.snapshot.sources) || []).filter(function(item){ return item.enabled && item.supportsSearch !== false; });
   sheetsState.sheetSourcesSignature = JSON.stringify(chosen);
   var all = '<button class="sheet-option' + (chosen.length ? "" : " on") + '" data-search-source="">'
@@ -609,9 +609,9 @@ export function syncSheet(){
     var fbSig = JSON.stringify([lyricFallbackChoices(sessionState.snapshot).map(function(i){ return i.on; }), !!sessionState.snapshot.restoreBusy]);
     if (fbSig !== sheetsState.sheetLyricFallbackSignature) showLyricFallbacks();
   }
-  if (sheetsState.sheetOpen && sheetsState.sheetKind === "lyricSearch"){
+  if (sheetsState.sheetOpen && (sheetsState.sheetKind === "lyricSearch" || sheetsState.sheetKind === "lyricSources")){
     var ls = sessionState.snapshot;
-    if (!ls || !ls.songKey || ls.songKey !== sheetsState.sheetLyricSearchSongKey || ls.partyMode || ls.mvActive || ls.restoreBusy){
+    if (!ls || !ls.songKey || ls.songKey !== sheetsState.sheetLyricSearchSongKey || (ls.queueEntryId || "") !== sheetsState.sheetLyricEntryId || ls.partyMode || ls.mvActive || ls.restoreBusy){
       closeSheet();
       return;
     }
@@ -651,7 +651,7 @@ export function syncSheet(){
     }
   }
   if (!sheetsState.sheetOpen || sheetsState.sheetKind !== "sources") return;
-  if (JSON.stringify((sessionState.snapshot && sessionState.snapshot.searchSources) || []) !== sheetsState.sheetSourcesSignature) showSources();
+  if (JSON.stringify(searchState.sources) !== sheetsState.sheetSourcesSignature) showSources();
 }
 
 export function renderPluginReplacement(s: Pick<RemoteSnapshot, "pluginReplacement" | "importBusy">){

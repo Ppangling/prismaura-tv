@@ -32,6 +32,7 @@ export async function remote(browser, dir) {
     if (url === artwork) return route.fulfill({path:resolve('site/images/covers/light.webp')})
     if (url === 'http://localhost/local/action') {
       const {type, value} = route.request().postDataJSON()
+      if (type === 'searchQuery') return route.fulfill({json:{ok:true, generation:state.searchGeneration}})
       if (type === 'lyricSearch') return route.fulfill({json:{ok:true, candidates}})
       if (type === 'accountFeed') {
         const source = state.sources.findIndex(s => s.id === JSON.parse(value).id)
@@ -73,6 +74,8 @@ export async function remote(browser, dir) {
   })
   await page.evaluate(() => localStorage.setItem('prism-party-guest','小林'))
   await page.goto('http://localhost/')
+  await page.locator('#search-input').fill(artist)
+  await page.locator('#search-form button[type=submit]').click()
   await page.getByText('漫游月球', {exact:true}).first().waitFor()
   await shoot('party')
   await page.close()

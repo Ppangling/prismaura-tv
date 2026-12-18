@@ -320,6 +320,9 @@ internal data class SearchSuggestion(val title: String, val keyword: String = ti
                                      val subtitle: String = "", val badge: String = "热搜", val artist: SavedSubject? = null)
 
 internal object SearchSuggestions {
+    const val HOT_TTL_MS = 10 * 60_000L
+    fun hotPrefix(signature: String, sources: Set<String>) = "${signature.hashCode()}:${sources.sorted()}"
+
     /** Preserve the source's HTTP(S) scheme, including images from a local network server. */
     private fun artwork(value: String): String = value.trim().toHttpUrlOrNull()
         ?.takeIf { it.username.isEmpty() && it.password.isEmpty() }?.toString().orEmpty()

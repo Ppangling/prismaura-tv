@@ -360,7 +360,7 @@ internal fun SearchPage(
             val clearHistoryFocus = remember { FocusAnchor() }
             // Source code/configuration and selection own the cache; each type has its own results.
             val cachePrefix = remember(pluginSignature, searchSources) {
-                "${pluginSignature.hashCode()}:${searchSources.sorted()}"
+                SearchSuggestions.hotPrefix(pluginSignature, searchSources)
             }
             var hotTerms by
                 remember(pluginSignature, searchSources) {
@@ -368,7 +368,7 @@ internal fun SearchPage(
                     val seeded = buildMap<String, List<SearchSuggestion>> {
                         for ((typeId, _) in searchTypeOptions) {
                             hotSearchCache["$cachePrefix:$typeId"]
-                                ?.takeIf { now - it.first in 0 until 10 * 60_000 }
+                                ?.takeIf { now - it.first in 0 until SearchSuggestions.HOT_TTL_MS }
                                 ?.let { put(typeId, it.second) }
                         }
                     }
@@ -399,7 +399,7 @@ internal fun SearchPage(
                 val type = searchType
                 val cacheKey = "$cachePrefix:$type"
                 hotSearchCache[cacheKey]
-                    ?.takeIf { System.currentTimeMillis() - it.first in 0 until 10 * 60_000 }
+                    ?.takeIf { System.currentTimeMillis() - it.first in 0 until SearchSuggestions.HOT_TTL_MS }
                     ?.let {
                         hotTerms = hotTerms + (type to it.second)
                         hotLoading = false

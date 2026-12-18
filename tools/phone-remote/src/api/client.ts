@@ -13,6 +13,7 @@ interface ActionResult {
   next?: number;
   entryId?: string;
   songsAhead?: number;
+  generation?: number;
   candidates?: Array<{ title: string; artist: string; album: string; duration: string }>;
   taskKey?: string;
   taskRevision?: number;
@@ -275,6 +276,15 @@ export function send(type: string, value?: string | number, after?: (result?: Ac
     if (type === "player"){ sample.mvActive = false; sample.playerOpen = true; receiveSnapshot(sample); }
     if (type === "closePlayer"){ sample.playerOpen = false; receiveSnapshot(sample); }
     if (type === "page"){ sample.mvActive = false; sample.playerOpen = false; sample.page = String(value); receiveSnapshot(sample); }
+    if (type === "searchQuery"){
+      var request = JSON.parse(String(value));
+      sample.searchType = request.type;
+      sample.searchTerm = request.query;
+      sample.searchSources = request.sources;
+      sample.searchGeneration++;
+      receiveSnapshot(sample);
+      return Promise.resolve({ok:true, generation:sample.searchGeneration});
+    }
     if (type === "searchType"){ sample.searchType = String(value); receiveSnapshot(sample); }
     if (type === "searchSource"){
       sample.searchSources = !value ? [] : (sample.searchSources.indexOf(String(value)) >= 0

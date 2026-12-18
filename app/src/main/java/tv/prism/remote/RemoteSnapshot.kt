@@ -374,7 +374,13 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
         songs: List<Song>, entityCount: Int, currentKey: String?, choices: List<Pair<String, String>>,
         sources: Set<String>,
         error: String = "",
+        hot: Map<String, List<tv.prism.catalog.SearchSuggestion>> = emptyMap(),
     ) {
+        if (hot.isNotEmpty()) json.put("searchHot", JSONObject().apply {
+            hot.forEach { (type, items) ->
+                put(type, JSONArray(items.map { JSONObject().put("title", it.title).put("keyword", it.keyword) }))
+            }
+        })
         val resultsArray = if (type != "music") {
             JSONArray()
         } else {
@@ -408,6 +414,13 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
                 JSONObject().put("id", id).put("label", label)
             }))
             .put("searchSources", JSONArray(sources))
+    }
+
+    fun lyricSources(override: String?, active: String, label: String, probes: Map<String, String>) {
+        json.put("lyricOverride", override.orEmpty())
+            .put("lyricActive", active)
+            .put("lyricLabel", label.take(100))
+            .put("lyricProbes", JSONObject(probes))
     }
 
     fun activity(

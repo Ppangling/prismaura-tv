@@ -58,6 +58,7 @@ internal class PhoneRemoteCommands(
         val type: (String) -> Unit,
         val source: (clientId: String, id: String) -> Unit,
         val selectWithResult: ((clientId: String, generation: Int, key: String, play: Boolean, next: Boolean, guest: String) -> JSONObject?)? = null,
+        val submit: ((clientId: String, request: JSONObject) -> Int)? = null,
     )
 
     data class App(
@@ -807,6 +808,10 @@ internal class PhoneRemoteCommands(
                     val payload = JSONObject(value)
                     app.homeShelf(payload.getString("id"), payload.getBoolean("visible"))
                 }
+                "searchQuery" -> {
+                    val generation = search.submit?.invoke(clientId, JSONObject(value)) ?: error("无法搜索")
+                    return@withContext JSONObject().put("ok", true).put("generation", generation).toString()
+                }
                 "search" -> {
                     require(value.isNotEmpty()) { "请输入搜索内容" }
                     search.start(clientId, value)
@@ -1096,7 +1101,7 @@ internal class PhoneRemoteCommands(
         const val STALE_FEED_ERROR = "登录状态或音源配置已变更，请刷新"
         val defaultQualityTiers = listOf("low", "standard", "high", "super")
         val pages = setOf("home", "search", "library", "discover", "plugins")
-        val partyAllowedCommands = setOf("search", "queueSearchResult", "searchMore", "searchSource", "queueRemove")
+        val partyAllowedCommands = setOf("search", "searchQuery", "queueSearchResult", "searchMore", "searchSource", "queueRemove")
 
         private fun truncateCodePoints(text: String, maxCodePoints: Int): String {
             if (text.codePointCount(0, text.length) <= maxCodePoints) return text

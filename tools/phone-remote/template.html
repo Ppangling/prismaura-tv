@@ -157,10 +157,7 @@
           <button class="pick" id="pick-sources" type="button"><span id="pick-sources-text">全部音源</span>
             <svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
         </div>
-        <section id="artist-search" hidden>
-          <h2>队列中的歌手</h2>
-          <div id="artist-choices"></div>
-        </section>
+        <section id="search-suggestions" hidden></section>
         <button class="entry-row" type="button" id="search-sources" hidden><b>管理音源</b><small>添加或启用音源</small></button>
         <div id="search-results"></div>
         <button class="btn" type="button" id="search-retry" hidden>重试搜索</button>
@@ -342,7 +339,8 @@
           <label class="setting"><span class="setting-copy"><b>纯净歌词</b><small>自动隐藏歌名、歌手、制作人员及版权声明等非歌词内容</small></span><input type="checkbox" data-preference="hideHeading"></label>
           <label class="setting">翻译与注音<input type="checkbox" data-preference="subLyrics"></label>
           <label class="setting"><span class="setting-copy"><b>跨插件搜索歌词</b><small>本源缺词或响应较慢时，将歌名或别名发给其他已启用的歌词插件</small></span><input type="checkbox" data-preference="lyricPluginSearch"></label>
-          <button type="button" class="setting setting-choice" id="lyric-search-btn" aria-haspopup="dialog" hidden><span class="setting-copy"><b>搜索歌词</b><small>手动为当前歌曲选择歌词或重新获取</small></span></button>
+          <button type="button" class="setting setting-choice" id="lyric-source-btn" aria-haspopup="dialog" hidden><span class="setting-copy"><b>歌词来源</b><small>仅切换当前歌曲的歌词，不影响播放音源</small></span><span class="setting-value" id="lyric-source-value"></span></button>
+          <button type="button" class="setting setting-choice" id="lyric-search-btn" aria-haspopup="dialog" hidden><span class="setting-copy"><b>搜索歌词</b><small>从支持歌词搜索的音源中选择具体版本</small></span></button>
           <button type="button" class="setting setting-choice" id="lyric-fallback-btn" data-lyric-fallback="1" aria-haspopup="dialog">
             <span class="setting-copy"><b>补充词库</b><small>缺少歌词时按需自动兜底查找</small></span>
             <span class="setting-value" id="lyric-fallback-summary">未启用</span>
@@ -488,7 +486,8 @@
     </div>
     <div id="playback-actions" hidden>
       <label class="setting">播放条歌词<input id="lyrics" type="checkbox" data-preference="miniLyrics"></label>
-      <button type="button" id="find-lyrics" class="sheet-option">搜索歌词</button>
+      <button type="button" id="pick-lyrics" class="sheet-option" aria-haspopup="dialog"><span>歌词来源<small id="current-lyrics"></small></span></button>
+      <button type="button" id="find-lyrics" class="sheet-option" aria-haspopup="dialog"><span>搜索歌词<small>从音源插件中挑选其他版本</small></span></button>
       <button id="player-btn" class="sheet-option" type="button">打开播放器</button>
     </div>
   </div>

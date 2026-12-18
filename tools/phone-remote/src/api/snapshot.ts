@@ -189,6 +189,10 @@ export interface RemoteSnapshot {
   preferredQuality?: string;
   developerMode?: boolean;
   hideHeading?: boolean;
+  lyricOverride?: string;
+  lyricActive?: string;
+  lyricLabel?: string;
+  lyricProbes?: Record<string, "LOADING" | "READY" | "EMPTY" | "FAILED" | "UNSUPPORTED">;
   lyricPluginSearch?: boolean;
   lyricLrclib?: boolean;
   lyricKugou?: boolean;
@@ -223,6 +227,7 @@ export interface RemoteSnapshot {
 
   searchType: string;
   searchTerm: string;
+  searchHot?: Record<string, Array<{ title: string; keyword: string }>>;
   searchGeneration: number;
   searchBusy: boolean;
   searchHasMore: boolean;

@@ -17,6 +17,7 @@ import tv.prism.catalog.Discovery
 import tv.prism.catalog.SearchResultsPage
 import tv.prism.catalog.SearchSession
 import tv.prism.catalog.SearchUpdate
+import tv.prism.catalog.SearchSuggestions
 import tv.prism.diagnostics.RuntimeDiagnostics
 import tv.prism.library.LibraryBackup
 import tv.prism.library.MusicFreeBackup
@@ -519,6 +520,11 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
     val subLyricsSnap = subLyrics
     val hideHeadingSnap = hideHeading
     val lyricPluginSearchSnap = lyricPluginSearch
+    val lyricOverrideSnap = lyricSourceOverride.takeIf { lyricOverrideKey == stream?.key }
+    val lyricActiveSnap = lyricActiveSource.takeIf { lyricSongKey == stream?.key }.orEmpty()
+    val lyricLabelSnap = lyricSourceLabel.takeIf { lyricSongKey == stream?.key }.orEmpty()
+    val lyricProbesSnap = if (!effectivePartyMode && lyricProbeKey == stream?.key)
+        lyricProbes.mapValues { it.value.state.name } else emptyMap()
     val lyricLrclibSnap = lyricLrclib
     val lyricKugouSnap = lyricKugou
     val lyricNeteaseSnap = lyricNetease
@@ -579,6 +585,15 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
         searchErrorSnap = searchViewModel.state.value.failureSummary
     }
 
+    // Reuse the host's hot lists only. Opening tabs on the phone must not start plugin calls.
+    val hotSnap = if (effectivePartyMode || hotSearchCache.isEmpty()) emptyMap() else {
+        val prefix = SearchSuggestions.hotPrefix(sourceState.pluginSignature, searchSourcesSnap)
+        val now = System.currentTimeMillis()
+        searchChoicesSnap.mapNotNull { (type, _) ->
+            hotSearchCache["$prefix:$type"]?.takeIf { now - it.first in 0 until SearchSuggestions.HOT_TTL_MS }
+                ?.let { type to it.second.take(8) }
+        }.toMap()
+    }
     val statusSnap = if (effectivePartyMode) "" else status
     val pageSnap = page
     val playerOpenSnap = playerOpen
@@ -606,6 +621,9 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
                     personalRadarActive = personalRadarActiveSnap, personalRadarSource = personalRadarSourceSnap,
                     personalRadarLoading = personalRadarLoadingSnap, queueEntryIds = queueEntryIdsSnap,
                 )
+                if (!effectivePartyMode && !activeMvActive && current != null) {
+                    lyricSources(lyricOverrideSnap, lyricActiveSnap, lyricLabelSnap, lyricProbesSnap)
+                }
                 preferences(
                     miniLyrics = showMiniLyricsSnap, theme = themeSnap, reduceMotion = reduceMotionSnap,
                     autoSourceFallback = autoSourceFallbackSnap, preferredQuality = preferredQualitySnap,
@@ -641,7 +659,7 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
                     running = searchRunningSnap, hasMore = searchHasMoreSnap,
                     songs = searchSongsSnap, entityCount = searchEntityCountSnap,
                     currentKey = current?.key, choices = searchChoicesSnap,
-                    sources = searchSourcesSnap, error = searchErrorSnap,
+                    sources = searchSourcesSnap, error = searchErrorSnap, hot = hotSnap,
                 )
                 activity(
                     status = statusSnap, page = pageSnap, playerOpen = playerOpenSnap,
@@ -652,6 +670,66 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
             }.encode()
         }
     }
+}
+
+internal fun MainActivity.startPhoneSearch(
+    clientId: String, party: Boolean, query: String, navigating: Boolean = false,
+    type: String = searchType, selected: Set<String>? = null,
+) {
+    if (party) {
+        if (selected != null) partySearchFor(clientId).sources = selected
+        return partySearch(clientId, query)
+    }
+    check(contentTasks.values.none { it.running }) { "请等待当前导入或音源操作完成" }
+    if (selected != null) {
+        searchType = type
+        searchSources = selected
+        selected.singleOrNull()?.let { selectedPlugin = it }
+    }
+    searchViewModel.editDraft(query)
+    playerOpen = false
+    page = "search"
+    search(query, navigating = navigating)
+}
+
+internal fun MainActivity.loadMorePhoneSearch(clientId: String, party: Boolean) {
+    if (party) {
+        val ps = partySearchFor(clientId)
+        check(!ps.busy && ps.nextPages.isNotEmpty()) { "当前无法加载更多" }
+        partySearch(clientId, ps.term, append = true)
+    } else {
+        check(!searchBusy && hasMore && searchType == "music") { "当前无法加载更多" }
+        search(searchTerm, append = true, focusResults = false)
+    }
+}
+
+// Validate the entire phone draft before applying any filter to the host's search.
+internal fun MainActivity.submitPhoneSearch(clientId: String, party: Boolean, request: JSONObject): Int {
+    require(request.opt("party") == party) { "点歌模式已变化，请重新搜索" }
+    val term = (request.opt("query") as? String)?.trim().orEmpty()
+    require(term.length in 1..120) { "请输入有效的搜索内容" }
+    val type = request.getString("type")
+    val active = plugins.state.value.plugins.filter { it.enabled && it.capabilities.has("search") }
+    val ids = request.getJSONArray("sources")
+    require(ids.length() <= active.size) { "音源已变化，请重新选择" }
+    val selected = (0 until ids.length()).map { ids.getString(it) }.toSet()
+    require(selected.all { id -> active.any { it.id == id } }) { "音源已变化，请重新选择" }
+    val scope = active.filter { selected.isEmpty() || it.id in selected }
+    require((!party || type == "music") && scope.isNotEmpty() && searchTypeChoices(scope).any { it.first == type }) {
+        "当前音源不支持此分类"
+    }
+    val guest = if (party) partySearchFor(clientId) else null
+    val session = guest?.session ?: searchSession
+    if (request.has("more")) {
+        check(session.generation == request.getInt("more") && type == "music" &&
+            (guest?.term ?: searchTerm) == term && (guest?.sources ?: searchSources) == selected) {
+            "搜索结果已更新，请重新搜索"
+        }
+        loadMorePhoneSearch(clientId, party)
+    } else {
+        startPhoneSearch(clientId, party, term, request.optBoolean("navigating"), type, selected)
+    }
+    return session.generation
 }
 
 internal fun MainActivity.changePhoneSearchTypeImpl(type: String) {

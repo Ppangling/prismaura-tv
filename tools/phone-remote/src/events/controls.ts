@@ -1,12 +1,12 @@
 import { poll, send, sendControl } from "../api/client";
 import { showMode, showQuality, showQueue, showSongActions, showSources, openSheet, closeSheet } from "../sheets/modal";
-import { showLyricSearch } from "../sheets/lyric-search";
+import { showLyricSearch, showLyricSources } from "../sheets/lyric-search";
 import { displayedPosition } from "../store/playback-clock";
-import { playbackState, sessionState } from "../store/state";
+import { playbackState, searchState, sessionState } from "../store/state";
 import { bindArtworkEvents } from "../views/artwork";
 import { $, toast, confirmAction } from "../views/dom";
 import { canSeek, ratioAt, seekTo, startProgress } from "../views/player";
-import { queuePartyTrack } from "../views/search";
+import { changeSearchFilters, queuePartyTrack, submitSearch } from "../views/search";
 
 export function bindControlsEvents() {
   $("party-queue-list").addEventListener("click", function(event){
@@ -62,10 +62,9 @@ export function bindControlsEvents() {
     send("playSearchResult", JSON.stringify({key:button.getAttribute("data-result-key"),generation:Number(button.getAttribute("data-result-generation"))}));
   });
   $("search-retry").addEventListener("click", function(){
-    var term = (sessionState.snapshot && sessionState.snapshot.searchTerm || $("search-input").value || "").trim();
-    if (term) send("search", term);
+    submitSearch();
   });
-  $("search-more").addEventListener("click", function(){ send("searchMore"); });
+  $("search-more").addEventListener("click", function(){ submitSearch(false, true); });
   $("next").addEventListener("click", function(){ sendControl("next", "next"); });
   $("play").addEventListener("click", function(){ sendControl("play", "playPause"); });
   $("fav").addEventListener("click", function(){
@@ -111,6 +110,8 @@ export function bindControlsEvents() {
   $("play-options").addEventListener("click", function(){
     openSheet("播放选项", "", "playback-actions");
   });
+  $("pick-lyrics").addEventListener("click", showLyricSources);
+  $("lyric-source-btn").addEventListener("click", showLyricSources);
   $("find-lyrics").addEventListener("click", showLyricSearch);
   $("mv").addEventListener("click", function(){ sendControl("mv", sessionState.snapshot && sessionState.snapshot.mvActive ? "closeMv" : "openMv"); });
   $("mv-restart").addEventListener("click", function(){ sendControl("mv-restart", "mvRestart"); });
@@ -124,7 +125,7 @@ export function bindControlsEvents() {
   $("pick-type").addEventListener("click", function(event){
     var button = (event.target as Element).closest("[data-search-type]");
     if (!button || button.getAttribute("aria-pressed") === "true") return;
-    send("searchType", button.getAttribute("data-search-type"), poll);
+    changeSearchFilters(button.getAttribute("data-search-type"), searchState.sources);
   });
   $("pick-sources").addEventListener("click", showSources);
 

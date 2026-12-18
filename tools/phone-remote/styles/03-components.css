@@ -2,10 +2,10 @@
 #panel-search .page-heading{margin-bottom:16px}
 .search-row{display:flex;align-items:center;gap:8px;background:var(--surface);padding:3px 6px 3px 0;border-radius:14px}
 .search-row:focus-within{box-shadow:0 0 0 1px var(--accent)}
-#artist-search{margin-top:18px}
-#artist-search h2{font-size:16px;margin-bottom:12px}
-#artist-choices{display:flex;flex-wrap:wrap;gap:9px}
-#artist-choices button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 16px;min-height:44px;border-radius:24px;background:var(--surface);font-size:14px}
+#search-suggestions{margin-top:18px}
+#search-suggestions h2{font-size:16px;margin:18px 0 12px}
+#search-suggestions div{display:flex;flex-wrap:wrap;gap:9px}
+#search-suggestions div button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 16px;min-height:44px;border-radius:24px;background:var(--surface);font-size:14px}
 #search-sources{padding:0 16px;border-radius:16px;background:var(--surface);margin-top:10px}
 #search-results{display:flex;flex-direction:column}
 .search-result{display:flex;align-items:center;gap:11px;width:100%;min-height:65px;padding:8px 0;border:0;background:transparent;color:var(--fg);text-align:left;border-radius:10px}

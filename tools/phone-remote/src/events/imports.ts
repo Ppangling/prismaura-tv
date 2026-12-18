@@ -1,21 +1,21 @@
 import { dismissFeedback, send, submitAction } from "../api/client";
 import { focusPluginReplacement, renderPluginReplacement, showSheetImportSource, submitPluginReplacement } from "../sheets/modal";
 import { hostName, isAllowedFileType, looksLikeBinaryText, sessionState, sheetsState } from "../store/state";
+import { editSearch, submitSearch } from "../views/search";
 import { $ } from "../views/dom";
 
 export function bindImportsEvents() {
   $("search-sources").addEventListener("click", function(){ $("tab-sources").click(); });
-  $("artist-choices").addEventListener("click", function(event){
+  $("search-input").addEventListener("input", editSearch);
+  $("search-suggestions").addEventListener("click", function(event){
     var choice = (event.target as Element).closest("button");
     if (!choice) return;
-    $("search-input").value = choice.textContent;
-    $("search-form").requestSubmit();
+    $("search-input").value = choice.getAttribute("data-query") || choice.textContent;
+    submitSearch();
   });
   $("search-form").addEventListener("submit", function(event){
     event.preventDefault();
-    var input = $("search-input"), q = input.value.trim();
-    if (!q){ input.focus(); return; }
-    send("search", q, function(){ input.blur(); });
+    submitSearch();
   });
   function selectMethod(file: boolean){
     $("method-url").setAttribute("aria-pressed", String(!file));

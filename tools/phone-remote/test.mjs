@@ -995,6 +995,7 @@ test("unauthenticated cloud sources keep tab-cloud persistent with notice dot, a
     addEventListener: () => {},
   };
   doc.activeElement = doc.body;
+  const actions = [];
   const sandbox = {
     document: doc,
     window: null,
@@ -1013,7 +1014,12 @@ test("unauthenticated cloud sources keep tab-cloud persistent with notice dot, a
     AbortController,
     URL,
     console,
-    fetch: async () => ({
+    fetch: async (url, init) => {
+      if (url.endsWith("/action")) {
+        actions.push(JSON.parse(init.body));
+        return { ok: true, status: 200, json: async () => ({ ok: true, generation: 2 }) };
+      }
+      return ({
       ok: true,
       status: 200,
       json: async () => ({
@@ -1034,6 +1040,8 @@ test("unauthenticated cloud sources keep tab-cloud persistent with notice dot, a
         position: 30000,
         searchType: "music",
         searchTerm: "周杰伦",
+        searchTypeOptions: [{id:"music", label:"歌曲"}, {id:"artist", label:"歌手"}],
+        searchHot: {music:[{title:"歌曲热词", keyword:"歌曲热词"}]},
         searchGeneration: 2,
         searchResultCount: 1,
         searchResults: [{
@@ -1057,7 +1065,8 @@ test("unauthenticated cloud sources keep tab-cloud persistent with notice dot, a
         subscriptions: ["https://example.com/sub.json"],
         subscriptionDescriptions: { "https://example.com/sub.json": "测试订阅" },
       }),
-    }),
+    });
+    },
   };
   sandbox.window = sandbox;
   sandbox.window.addEventListener = () => {};
@@ -1083,6 +1092,27 @@ test("unauthenticated cloud sources keep tab-cloud persistent with notice dot, a
   assert.equal(getById("next-up-title").textContent, "富士山下");
 
   // 3) Search result renders cover with art-pending while downloading, referrerpolicy="no-referrer", monogram 夜, and VIP / Hi-Res / MV badges
+  const input = getById("search-input");
+  const switchTo = type => {
+    const btn = makeEl();
+    btn.setAttribute("data-search-type", type);
+    btn.closest = () => btn;
+    getById("pick-type").dispatch("click", {target:btn});
+  };
+  assert.equal(input.value, "");
+  assert.equal(getById("search-results").children.length, 0);
+  assert.match(getById("search-suggestions").innerHTML, /歌曲热词/);
+  assert.doesNotMatch(getById("search-suggestions").innerHTML, /队列中的歌手/);
+  switchTo("artist");
+  assert.match(getById("search-suggestions").innerHTML, /队列中的歌手/);
+  input.value = "周杰伦";
+  input.dispatch("input");
+  switchTo("music");
+  assert.equal(actions.length, 0);
+  getById("search-form").dispatch("submit", {preventDefault() {}});
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  assert.equal(actions[0].type, "searchQuery");
+  assert.deepEqual(JSON.parse(actions[0].value), {query:"周杰伦",type:"music",sources:[],party:false});
   const rowEl = getById("search-results").children[0];
   const btnHtml = rowEl.firstElementChild.innerHTML;
   assert.ok(btnHtml.includes('class="result-cover art-pending"'));
@@ -1091,6 +1121,12 @@ test("unauthenticated cloud sources keep tab-cloud persistent with notice dot, a
   assert.ok(btnHtml.includes('<i class="rbadge">VIP</i>'));
   assert.ok(btnHtml.includes('<i class="rbadge">Hi-Res</i>'));
   assert.ok(btnHtml.includes('<i class="rbadge">MV</i>'));
+
+  input.value = "";
+  input.dispatch("input");
+  switchTo("artist");
+  assert.equal(actions.length, 1);
+  assert.equal(getById("search-result-count").textContent, "");
 
   // 4) MV action is available and the subscriptions sheet locks the syncing row.
   assert.equal(getById("util").classList.contains("has-mv"), true);

@@ -10,6 +10,9 @@ import tv.prism.LyricSearchMessageException
 import tv.prism.LyricSearchPage
 import tv.prism.MainActivity
 import tv.prism.canSearchLyrics
+import tv.prism.lyrics.LyricProbeState
+import tv.prism.lyrics.LyricSources
+import tv.prism.playback.ActiveQueue
 import java.util.UUID
 
 /** One page per remote session. The phone receives display fields and a handle, never plugin arguments. */
@@ -53,11 +56,23 @@ internal class PhoneLyricSearch(private val host: MainActivity, private val part
             throw IllegalArgumentException("无效的歌词请求")
         }
         val key = requiredString(request, "songKey")
-        fun active() = !party() && !host.restoringBackup && host.activeMv == null &&
+        val entry = request.optString("entryId")
+        fun active() = (entry.isEmpty() || (ActiveQueue.entryIdAt(host.queueIndex) ?: key) == entry) &&
+            !party() && !host.restoringBackup && host.activeMv == null &&
             host.queue.getOrNull(host.queueIndex)?.key == key
         check(active()) { "播放状态已变化，请重新打开" }
         val reply = JSONObject().put("ok", true)
         when (requiredString(request, "action")) {
+            "probe" -> host.probeLyricSources()
+            "source" -> {
+                val id = requiredString(request, "source")
+                require(id == LyricSources.PLUGIN || id in host.enabledExternalLyricSources()) { "请先启用该词库" }
+                check(host.lyricProbeKey == host.playbackSong()?.key &&
+                    host.lyricProbes[id]?.state == LyricProbeState.READY) { "该来源暂无可用歌词，请重新查询" }
+                generation++
+                result = null
+                host.selectLyricSource(id)
+            }
             "reset" -> {
                 generation++
                 result = null

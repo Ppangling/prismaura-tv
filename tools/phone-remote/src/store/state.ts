@@ -80,6 +80,14 @@ export var cloudState = {
 };
 
 export var searchState = {
+  party: null as boolean | null,
+  type: "music",
+  sources: [] as string[],
+  submitted: "",
+  generation: null as number | null,
+  request: 0,
+  pending: false,
+  suggestions: "",
   filtersSignature: "",
   searchResultsSignature: "",
   partyGuestName: "",
@@ -107,6 +115,7 @@ export var sheetsState = {
   sheetPreferenceSignature: "",
   sheetLyricFallbackSignature: "",
   sheetLyricSearchSongKey: "",
+  sheetLyricEntryId: "",
   sheetHomeShelvesSignature: "",
   sheetRadioSourcesSignature: "",
   sheetSourceDetailId: null as string | null,

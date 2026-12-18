@@ -1,6 +1,8 @@
 export type FocusTarget = HTMLElement & { disabled?: boolean };
 
 interface RemoteControls {
+  "pick-lyrics": HTMLButtonElement;
+  "lyric-source-btn": HTMLButtonElement;
   "backup-file": HTMLInputElement;
   "backup-include-credentials": HTMLInputElement;
   "custom-hue-range": HTMLInputElement;

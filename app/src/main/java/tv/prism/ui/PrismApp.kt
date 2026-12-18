@@ -140,11 +140,7 @@ internal fun MainActivity.PrismApp() {
     val state by observedPlugins.state.collectAsState()
     val updateState by appUpdates.state.collectAsState()
     val libraryState by observedLibrary.state.collectAsState()
-    val pluginSignature = remember(state.plugins) {
-        state.plugins.joinToString("|") {
-            "${it.id}:${it.enabled}:${it.source.hashCode()}:${it.metadata}:${it.variables}"
-        }
-    }
+    val pluginSignature = state.pluginSignature
     val activePlugins = remember(state.plugins) { state.plugins.filter { it.enabled } }
     val mvCapableIds = remember(state.plugins) {
         state.plugins.filter { it.capabilities.has("mvSource") }.mapTo(HashSet()) { it.id }

@@ -462,7 +462,7 @@ internal fun MainActivity.selectLyricSourceImpl(source: String?) {
     val plugin = plugins.state.value.plugins.firstOrNull { it.id == song.pluginId }
     lyricSourceOverride = source
     lyricOverrideKey = song.key
-    val cached = source?.let { id ->
+    val cached = source?.takeIf { lyricProbeKey == song.key }?.let { id ->
         lyricProbes[id]?.takeIf { it.state == LyricProbeState.READY }?.payload
     }
     if (cached == null) { loadLyrics(plugin, song); return }
@@ -486,7 +486,6 @@ private fun MainActivity.setLyricProbe(source: String, probe: LyricProbe) {
 
 internal fun MainActivity.probeLyricSourcesImpl() {
     val external = enabledExternalLyricSources()
-    if (external.isEmpty() && !lyricPluginSearch && lyricSourceOverride == null) return
     val song = playbackSong() ?: return
     val sameSong = lyricProbeKey == song.key
     val settled = sameSong && lyricProbes.isNotEmpty() &&
@@ -508,7 +507,8 @@ internal fun MainActivity.probeLyricSourcesImpl() {
             val probe = if (inlineSuppliedLyric(song).isNotBlank() || plugin?.capabilities?.has("lyric") == true) {
                 try {
                     val payload = pluginLyric(plugin, song)
-                    if (payload != null && payload.hasContent) LyricProbe(LyricProbeState.READY, payload)
+                    if (payload != null && withContext(Dispatchers.Default) { payload.lines().isNotEmpty() })
+                        LyricProbe(LyricProbeState.READY, payload)
                     else LyricProbe(LyricProbeState.EMPTY)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     if (!currentCoroutineContext().isActive) throw e

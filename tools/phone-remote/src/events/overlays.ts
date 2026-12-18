@@ -1,10 +1,11 @@
 import { dismissFeedback, poll, send, sendControl, submitAction } from "../api/client";
 import { commitSourceOrder } from "./sources";
-import { openSheet, closeSheet, openSourceConfig, preferenceChoices, removeSource, requestQueueCenter, requestQueueScrollTop, restoreMainScroll, showHomeShelves, showLyricFallbacks, showPreference, showRadioSources, showSourceDetail, showSourcePlatformSheet } from "../sheets/modal";
+import { openSheet, closeSheet, openSourceConfig, preferenceChoices, removeSource, requestQueueCenter, requestQueueScrollTop, restoreMainScroll, showHomeShelves, showLyricFallbacks, showPreference, showRadioSources, showSources, showSourceDetail, showSourcePlatformSheet } from "../sheets/modal";
 import { cloudState, hostName, navigationState, preferencesState, searchState, sessionState, sheetsState, sourcesState } from "../store/state";
 import { $, toast, confirmAction } from "../views/dom";
 import { handleFeedActionExpired, loadAccountFeed, openAccountFeed, openAccountFeedSheet, postFeedAction, renderAccountFeedSheet } from "../views/account-feeds";
 import { renderPreferences, renderSheetTarget } from "../views/player";
+import { changeSearchFilters } from "../views/search";
 import { sourceNode } from "../views/sources";
 
 export function bindOverlaysEvents() {
@@ -391,8 +392,10 @@ export function bindOverlaysEvents() {
     if (song){ send("queuePlay", JSON.stringify({index:Number(song.getAttribute("data-queue")),key:song.getAttribute("data-queue-key"),entryId:song.getAttribute("data-queue-entry") || ""}), function(){ closeSheet(); poll(); }); return; }
     var source = target.closest<HTMLButtonElement>("[data-search-source]");
     if (source){
-      /* 多选：切换后抽屉保持打开，标记由 syncSheet() 跟上电视的确认结果。 */
-      send("searchSource", source.getAttribute("data-search-source"), poll);
+      var id = source.getAttribute("data-search-source");
+      var selected = searchState.sources;
+      changeSearchFilters(searchState.type, !id ? [] : (selected.includes(id) ? selected.filter(function(item){ return item !== id; }) : selected.concat(id)));
+      showSources();
     }
   });
   document.addEventListener("keydown", function(event){

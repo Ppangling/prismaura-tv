@@ -1,15 +1,73 @@
 import { send } from "../api/client";
 import type { RemoteSnapshot } from "../api/snapshot";
-import { hostName, searchState } from "../store/state";
+import { hostName, searchState, sessionState } from "../store/state";
 import { playlistMonogram } from "./cloud";
 import { thumbnailImage } from "./artwork";
 import { $, esc, toast } from "./dom";
 
+function resetSubmission(){
+  searchState.request++;
+  searchState.submitted = "";
+  searchState.generation = null;
+  searchState.pending = false;
+}
+
+export function editSearch(){
+  resetSubmission();
+  if (sessionState.snapshot) renderSearchResults(sessionState.snapshot);
+}
+
+export function changeSearchFilters(type: string, sources: string[]){
+  var s = sessionState.snapshot;
+  if (!s) return;
+  searchState.type = type;
+  searchState.sources = sources;
+  renderFilters(s);
+  if (searchState.submitted && searchState.submitted === $("search-input").value.trim()){
+    submitSearch(true);
+  } else editSearch();
+}
+
+export function submitSearch(navigating?: boolean, more?: boolean){
+  var input = $("search-input"), query = input.value.trim();
+  var s = sessionState.snapshot;
+  if (!query || !s) { editSearch(); input.focus(); return; }
+  if (more && (searchState.generation == null || searchState.pending)) return;
+  var request = ++searchState.request;
+  searchState.submitted = query;
+  searchState.pending = true;
+  if (!more) searchState.generation = null;
+  renderSearchResults(s);
+  send("searchQuery", JSON.stringify({query, type:searchState.type,
+    sources:searchState.sources, party:!!s.partyMode, navigating, more:more ? searchState.generation : undefined})).then(function(result){
+    if (request !== searchState.request) return;
+    searchState.pending = false;
+    if (result.ok && typeof result.generation === "number") {
+      searchState.generation = result.generation;
+      if (!navigating && !more) input.blur();
+    } else if (!more) resetSubmission();
+    if (sessionState.snapshot) renderSearchResults(sessionState.snapshot);
+  });
+}
+
 export function renderFilters(s: RemoteSnapshot){
   var types = s.searchTypeOptions || [];
   var enabled = (s.sources || []).filter(function(item){ return item.enabled; });
-  var chosen = s.searchSources || [];
-  var signature = JSON.stringify([s.searchType, types, chosen, enabled.map(function(i){ return i.id; })]);
+  if (searchState.party !== !!s.partyMode) {
+    if (searchState.party != null) $("search-input").value = "";
+    resetSubmission();
+    searchState.party = !!s.partyMode;
+    searchState.type = "music";
+    searchState.sources = (s.searchSources || []).slice();
+  }
+  if (types.length && !s.partyMode && !types.some(t => t.id === searchState.type)){
+    searchState.type = types[0].id;
+    resetSubmission();
+  }
+  var chosen = searchState.sources.filter(id => enabled.some(item => item.id === id && item.supportsSearch !== false));
+  if (chosen.length !== searchState.sources.length) resetSubmission();
+  searchState.sources = chosen;
+  var signature = JSON.stringify([searchState.type, types, chosen, enabled.map(function(i){ return i.id; })]);
   if (signature === searchState.filtersSignature) return;
   searchState.filtersSignature = signature;
   var group = $("pick-type");
@@ -21,51 +79,60 @@ export function renderFilters(s: RemoteSnapshot){
     }).join("");
   }
   group.querySelectorAll("button").forEach(function(button){
-    button.setAttribute("aria-pressed", String(button.getAttribute("data-search-type") === s.searchType));
+    button.setAttribute("aria-pressed", String(button.getAttribute("data-search-type") === searchState.type));
   });
   $("pick-sources-text").textContent = chosen.length ? String(chosen.length) + " 个音源" : "全部音源";
-  $("pick-sources").disabled = !enabled.length;
+  $("pick-sources").disabled = !enabled.some(item => item.supportsSearch !== false);
   $("pick-sources").classList.toggle("narrow", chosen.length > 0);
   $("sources-hint").textContent = enabled.length + " 启用 / " + (s.sources || []).length + " 个";
 }
 
 export function renderSearchResults(s: RemoteSnapshot){
-  // 仅在输入框仍显示上次设备查询时同步，保留正在编辑的关键词。
-  var input = $("search-input");
-  var previous = input.getAttribute("data-term") || "";
-  if (previous !== (s.searchTerm || "")){
-    if (input.value === previous && document.activeElement !== input) input.value = s.searchTerm || "";
-    input.setAttribute("data-term", s.searchTerm || "");
-  }
-  var party = !!s.partyMode;
-  var music = party || s.searchType === "music";
-  var songs = music ? s.searchResults || [] : [];
-  var needsSource = !party && !(s.sources || []).some(function(item){ return item.enabled; });
+  var input = $("search-input"), query = input.value.trim();
+  var party = !!s.partyMode, type = searchState.type, music = type === "music";
+  var label = ((s.searchTypeOptions || []).find(t => t.id === type) || {label:"歌曲"}).label;
+  input.placeholder = party ? "输入歌名或歌手搜索点歌" : music ? "输入歌名或歌手" : "输入" + label + "名称";
+  var submitted = !!query && searchState.submitted === query;
+  var generation = searchState.generation;
+  var current = submitted && generation != null && generation === s.searchGeneration &&
+    type === s.searchType && query === s.searchTerm;
+  var pending = submitted && (searchState.pending || (generation != null && s.searchGeneration < generation));
+  var songs = current && music ? s.searchResults || [] : [];
+  var needsSource = !party && !(s.sources || []).some(item => item.enabled && item.supportsSearch !== false);
   $("search-sources").hidden = !needsSource;
-  var suggestions = $("artist-search");
-  suggestions.hidden = true;
-  if (!s.searchTerm && !party && !needsSource && music && s.queueSize){
-    var artists = Array.from(new Set([s.artist].concat((s.queueSongs || []).map(function(song){ return song.artist; }))))
-      .filter(function(name){ return name && name.trim() && name !== "未知歌手"; }).slice(0, 6);
-    var choices = $("artist-choices");
-    var artistKey = JSON.stringify(artists);
-    if (choices.getAttribute("data-artists") !== artistKey){
-      choices.setAttribute("data-artists", artistKey);
-      choices.innerHTML = artists.map(function(name){
-        return '<button type="button">' + esc(name) + '</button>';
-      }).join("");
+  var suggestions = $("search-suggestions");
+  var content = "";
+  if (!query && !party && !needsSource){
+    var sameScope = searchState.sources.length === (s.searchSources || []).length &&
+      searchState.sources.every(id => s.searchSources.includes(id));
+    var hot = sameScope && s.searchHot && s.searchHot[type];
+    if (hot && hot.length) content += '<h2>' + esc(label) + '热搜</h2><div>' + hot.map(item =>
+      '<button type="button" data-query="' + esc(item.keyword) + '">' + esc(item.title) + '</button>').join("") + '</div>';
+    if (type === "artist" && s.queueSize){
+      var artists = Array.from(new Set([s.artist].concat((s.queueSongs || []).map(song => song.artist))))
+        .filter(name => name && name.trim() && name !== "未知歌手").slice(0, 6);
+      if (artists.length) content += '<h2>队列中的歌手</h2><div>' + artists.map(name =>
+        '<button type="button" data-query="' + esc(name) + '">' + esc(name) + '</button>').join("") + '</div>';
     }
-    suggestions.hidden = !artists.length;
   }
-  var total = s.searchResultCount || 0;
+  if (searchState.suggestions !== content) {
+    searchState.suggestions = content;
+    suggestions.innerHTML = content;
+  }
+  suggestions.hidden = !content;
+  var total = current ? s.searchResultCount || 0 : 0;
   $("search-result-count").textContent = total ? total + (music ? " 首" : " 条") : "";
-  var searchError = !s.searchBusy && !total && s.searchTerm && s.searchError ? String(s.searchError) : "";
-  var message = needsSource && !s.searchTerm ? "暂无启用的音源" : !s.searchTerm ? (party ? "输入歌名或歌手开始点歌" : "输入关键词开始搜索") : !music ? "「" + s.searchTerm + "」的结果请在" + hostName(s) + "查看" :
-    s.searchBusy ? "正在搜索「" + s.searchTerm + "」…" : total ? (party ? "点歌排到队尾，插播排到下一首" : "点击歌曲播放") :
-    searchError ? ("搜索异常：" + searchError) : "没有找到歌曲，可尝试其他关键词或音源";
+  var busy = pending || (current && s.searchBusy);
+  var searchError = current && !busy && !total ? s.searchError : "";
+  var message = needsSource ? "暂无支持搜索的音源" : !query ? (party ? "输入歌名或歌手开始点歌" : "搜索" + label) :
+    !submitted ? "提交后搜索" + label : busy ? "正在搜索「" + query + "」…" :
+    !current ? "设备上的结果已更新，请重新搜索" :
+    searchError ? "搜索未完成，请重试" : !total ? "没有找到" + label + "，试试其他关键词或音源" :
+    !music ? "「" + query + "」的结果请在" + hostName(s) + "查看" :
+    party ? "点歌排到队尾，插播排到下一首" : "点击歌曲播放";
   if (total > songs.length && music) message += "（手机显示前 " + songs.length + " 首）";
   if ($("search-result-status").textContent !== message) $("search-result-status").textContent = message;
-  var signature = JSON.stringify([party, s.searchGeneration, music, songs]);
+  var signature = JSON.stringify([party, generation, music, songs]);
   if (signature !== searchState.searchResultsSignature){
     var box = $("search-results"), existing = new Map();
     var oldFocus = document.activeElement, hadFocus = box.contains(oldFocus);
@@ -134,11 +201,11 @@ export function renderSearchResults(s: RemoteSnapshot){
     searchState.searchResultsSignature = signature;
   }
   $("search-results").querySelectorAll(".result-current").forEach(function(node){ node.textContent = s.playing ? "正在播放" : "当前曲目"; });
-  $("search-retry").hidden = !music || !searchError;
-  $("search-retry").disabled = !!s.searchBusy;
-  $("search-more").hidden = !music || !s.searchHasMore || songs.length >= 200;
-  $("search-more").disabled = !!s.searchBusy;
-  $("search-more").textContent = s.searchBusy ? "正在加载…" : "加载更多";
+  $("search-retry").hidden = !searchError && !(submitted && !current && !pending);
+  $("search-retry").disabled = !!busy;
+  $("search-more").hidden = !current || !music || !s.searchHasMore || songs.length >= 200;
+  $("search-more").disabled = !!busy;
+  $("search-more").textContent = busy ? "正在加载…" : "加载更多";
 }
 
 interface PartyFeedbackButton extends HTMLButtonElement {

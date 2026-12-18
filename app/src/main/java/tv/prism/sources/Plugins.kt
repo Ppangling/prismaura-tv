@@ -144,7 +144,11 @@ data class PluginsState(
        re-importing the same address reuses the old id and those entries attach again. */
     val removed: Map<String, String> = emptyMap(),
     val subscriptionDescriptions: Map<String, String> = emptyMap(),
-)
+) {
+    internal val pluginSignature by lazy {
+        plugins.joinToString("|") { "${it.id}:${it.enabled}:${it.source.hashCode()}:${it.metadata}:${it.variables}" }
+    }
+}
 /** A confirmation binds the exact code and the installed revision, never a re-download. */
 data class PluginReplacement(
     val candidates: List<Plugin>,

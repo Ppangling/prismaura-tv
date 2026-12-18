@@ -1,3 +1,4 @@
+import { lyricSourceSummary, syncLyricSources } from "../sheets/lyric-search";
 import { detailParent, showDetail } from "./detail";
 import { online, renderTaskMessages, send, settleTasks } from "../api/client";
 import type { RemoteSnapshot } from "../api/snapshot";
@@ -291,7 +292,6 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
   $("pick-type").hidden = party || !(s.searchTypeOptions || []).length;
   $("open-tv-search").hidden = party;
   $("search-card-title").textContent = party ? "点歌" : "搜索";
-  $("search-input").placeholder = party ? "输入歌名或歌手搜索点歌" : "歌曲、歌手、专辑或歌单";
   if (party) renderPartyQueue(s);
   var customBtn = $("theme-custom");
   if (customBtn) customBtn.hidden = !s.customThemeUnlocked;
@@ -456,6 +456,7 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
   renderSearchResults(s);
   renderSheetTarget(s);
   syncSheet();
+  syncLyricSources(s);
   if (!localOnly) online(true);
   startProgress();
   land(s);
@@ -562,6 +563,9 @@ export function renderPreferences(s: RemoteSnapshot){
     searchLyrics.disabled = !!s.restoreBusy;
     $("find-lyrics").hidden = searchLyrics.hidden;
     $("find-lyrics").disabled = searchLyrics.disabled;
+    $("pick-lyrics").hidden = $("lyric-source-btn").hidden = searchLyrics.hidden;
+    $("pick-lyrics").disabled = $("lyric-source-btn").disabled = searchLyrics.disabled;
+    $("current-lyrics").textContent = $("lyric-source-value").textContent = lyricSourceSummary(s);
   }
   var enabledFallbacks = [];
   if (s.lyricLrclib) enabledFallbacks.push("LRCLIB");
