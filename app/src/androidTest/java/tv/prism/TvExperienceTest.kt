@@ -1528,7 +1528,7 @@ class TvExperienceTest {
         }
     }
 
-    @Test fun firstInstallGuideRestoresFocusOnDismissAndOpensAddSource() = runBlocking<Unit> {
+    @Test fun firstInstallAddSourceNavigatesToCancelAndRestoresFocus() = runBlocking<Unit> {
         instrumentation.setInTouchMode(false)
         val activity = start()
         val state = activity.plugins.state as MutableStateFlow<PluginsState>
@@ -1544,18 +1544,21 @@ class TvExperienceTest {
             }
             label("添加音源", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-            label("我还没有音源", focused = true)
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            label("添加音源指南")
-            label("我有地址，去添加", focused = true)
-            assertTrue(instrumentation.uiAutomation.performGlobalAction(
-                android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
-            label("我还没有音源", focused = true)
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-            label("我有地址，去添加", focused = true)
+            label("音源管理", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+            label("添加音源", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             await("add source dialog opens") { true.takeIf { activity.page == "plugins" } }
             label("插件 .js 或订阅 .json 地址")
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            label("添加", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            label("取消", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+            label("添加", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("添加音源", focused = true)
         } finally {
             instrumentation.runOnMainSync {
                 state.value = original

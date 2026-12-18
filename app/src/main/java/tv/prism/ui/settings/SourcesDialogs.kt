@@ -341,17 +341,17 @@ internal fun SourceAddDialog(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         PrismAction(
-                            "取消",
-                            onDismiss,
-                            Modifier.focusRequester(cancelFocus).focusProperties { up = addressFocus; right = addFocus },
+                            if (addProgress.isNotBlank()) "添加中…" else if (addressError.isNotBlank()) "重试添加" else "添加",
+                            onSubmitAdd,
+                            Modifier.focusRequester(addFocus).focusProperties { up = addressFocus; right = cancelFocus },
+                            primary = true,
+                            icon = "plus",
                             compact = shortWindow || viewport.isCompactWidth,
                         )
                         PrismAction(
-                            if (addProgress.isNotBlank()) "添加中…" else if (addressError.isNotBlank()) "重试添加" else "添加",
-                            onSubmitAdd,
-                            Modifier.focusRequester(addFocus).focusProperties { up = addressFocus; left = cancelFocus },
-                            primary = true,
-                            icon = "plus",
+                            "取消",
+                            onDismiss,
+                            Modifier.focusRequester(cancelFocus).focusProperties { up = addressFocus; left = addFocus },
                             compact = shortWindow || viewport.isCompactWidth,
                         )
                     }

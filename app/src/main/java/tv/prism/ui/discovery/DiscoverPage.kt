@@ -877,7 +877,7 @@ private fun ColumnScope.DiscoverShelvesView(
                 if (!hasAnyUtilityContent) {
                     item(key = "discover-empty") {
                         PrismEmptyState(
-                            session.chartStatus.ifBlank { "需要提供推荐歌单或榜单的可用音源" },
+                            "发现更多音乐",
                             "音源管理",
                             {
                                 activity.settingsViewModel.open("音源")
@@ -887,6 +887,9 @@ private fun ColumnScope.DiscoverShelvesView(
                                 up = navTabFocus
                                 if (shellFocus.miniAnchor.attached) down = shellFocus.miniFocus
                             },
+                            centered = true,
+                            icon = "compass",
+                            subtitle = "添加或启用支持推荐的音源，即可浏览更多音乐",
                         )
                     }
                 }
