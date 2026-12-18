@@ -131,7 +131,10 @@ body[data-kbd="true"] .sheet-option:focus-visible{outline:2px solid var(--accent
 .queue-endless-pill svg{width:13px;height:13px;flex:none;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
 .queue-endless-foot{margin:6px 2px 4px;padding:10px 12px;border-radius:11px;border:1px dashed var(--accent-border);
   background:var(--accent-soft);color:var(--muted);font-size:12px;text-align:center;line-height:1.5}
-.sheet.wide .sheet-card{width:100%;max-width:600px}
+.feed-sheet .sheet-card{max-width:600px;height:88vh;height:min(88dvh,820px)}
+.feed-sheet #sheet-body{flex:1}
+.feed-sheet #sheet-body>.feed-skeleton{flex:1;min-height:0;overflow:hidden}
+.feed-sheet .feed-toolbar+:is(.feed-error,.sheet-empty){margin-block:auto}
 .feed-subhead{margin:-2px 0 4px;font-size:12px;color:var(--muted);line-height:1.5;overflow-wrap:anywhere}
 .feed-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:2px 0 8px;border-bottom:1px solid var(--line)}
 .subject-head{display:flex;align-items:center;gap:12px;padding:6px 0 12px}
@@ -145,7 +148,21 @@ body[data-kbd="true"] .sheet-option:focus-visible{outline:2px solid var(--accent
 .feed-toolbar button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg);font-weight:600}
 .feed-toolbar button:disabled{opacity:.45;pointer-events:none}
 .feed-count{margin-right:auto;font-size:12px;color:var(--muted)}
-.feed-status{margin:0;padding:18px 4px;text-align:center;font-size:13px;color:var(--muted)}
+.feed-skeleton{animation:artPulse 1.6s ease-in-out infinite;pointer-events:none}
+.skeleton-row{display:flex;align-items:center;gap:10px;height:65px;padding:0 2px}
+.skeleton-row i,.skeleton-row em,.skeleton-row span:before,.skeleton-row span:after{
+  display:block;background:var(--raised);border-radius:5px}
+.skeleton-row i{flex:none;width:40px;aspect-ratio:1;border-radius:8px}
+.skeleton-row span{flex:1}
+.skeleton-row span:before,.skeleton-row span:after{content:"";width:72%;height:13px}
+.skeleton-row:nth-child(3n+2) span:before{width:54%}
+.skeleton-row:nth-child(3n) span:before{width:85%}
+.skeleton-row span:after{width:45%;height:10px;margin-top:8px}
+.skeleton-row em{flex:none;width:112px;height:32px;background:linear-gradient(to right,var(--raised) 53%,transparent 53% 58%,var(--raised) 58%)}
+@media(min-width:400px){.feed-skeleton.tracks .skeleton-row{padding-left:34px}}
+.feed-skeleton.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 13px}
+.grid .skeleton-row{display:block;height:auto;padding:0}
+.grid .skeleton-row i{width:100%;margin-bottom:10px;border-radius:12px}
 .feed-error{display:flex;flex-direction:column;gap:10px;padding:12px;border-radius:12px;border:1px solid color-mix(in srgb,var(--bad) 45%,var(--line));
   background:var(--bg);color:var(--bad);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
 .feed-error p{margin:0}
@@ -205,7 +222,12 @@ body[data-kbd="true"] .sheet-option:focus-visible{outline:2px solid var(--accent
 @keyframes spin{to{transform:rotate(360deg)}}
 #cloud-switch{display:flex;align-items:center;gap:12px;text-align:left;padding:15px;border-radius:18px;background:var(--surface)}
 #cloud-switch:disabled .switch-label{display:none}
-.platform-mark{display:grid;place-items:center;flex:none;width:46px;aspect-ratio:1;border-radius:50%;background:var(--accent-soft);color:var(--accent);font-size:19px;font-weight:600}
+.platform-mark{display:grid;place-items:center;flex:none;width:46px;aspect-ratio:1;border-radius:24%;background:var(--accent-soft);color:var(--accent);font-size:19px;font-weight:600}
+.platform-mark .platform-icon{width:100%;height:100%}
+.platform-mark .platform-icon:not([hidden])+span{display:none}
+#cloud-sources .platform-mark,.sheet-option>.platform-icon{width:26px;height:26px;font-size:13px}
+.sheet-option>.platform-icon+span{flex:1;min-width:0}
+#cloud-sources .platform-mark+span{min-width:0;overflow-wrap:anywhere}
 .platform-copy{flex:1;min-width:0}
 .platform-copy>*{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .platform-copy b{font-size:16px}

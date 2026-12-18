@@ -1,6 +1,6 @@
 import type { RemoteSnapshot, RemoteSource } from "../api/snapshot";
 import { cloudState, navigationState, sessionState } from "../store/state";
-import { playlistMonogram, thumbnailImage } from "./artwork";
+import { platformIcon, playlistMonogram, thumbnailImage } from "./artwork";
 import { $, esc } from "./dom";
 import { postFeedAction, type AccountFeedRequest } from "./account-feeds";
 
@@ -86,6 +86,19 @@ export function cloudEntryFor(sourceId: string, accountFingerprint?: string){
   }
   return cloudState.cloudPlaylists[sourceId];
 }
+function cloudMark(source: RemoteSource){
+  return platformIcon(source.platformIcon) + '<span>' + esc(playlistMonogram(source.name)) + '</span>';
+}
+
+export function feedSkeleton(layout: "tracks" | "playlists" | "grid"){
+  var grid = layout === "grid";
+  var label = layout === "tracks" ? "正在加载曲目" : "正在加载歌单";
+  var row = '<div class="skeleton-row" aria-hidden="true"><i></i><span></span>'
+    + (layout === "tracks" ? '<em></em>' : '') + '</div>';
+  return '<div class="feed-skeleton ' + layout + '" role="status" aria-label="' + label + '">'
+    + row.repeat(grid ? 4 : 12) + '</div>';
+}
+
 export function feedPlaylistRowsMarkup(items, openAttr){
   var chev = '<svg class="feed-playlist-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
   return '<div class="feed-playlist-list">' + items.map(function(item, idx){
@@ -149,7 +162,7 @@ export function renderCloudPlaylists(){
   $("cloud-playlists-count").textContent = entry.items.length ? (entry.items.length + " 个") : (entry.loading ? "加载中…" : "");
   var html = "";
   if (entry.loading && !entry.items.length){
-    html = '<p class="feed-status">正在加载账号歌单…</p>';
+    html = feedSkeleton("grid");
   } else if (entry.error && !entry.items.length){
     html = '<div class="feed-error"><p>' + esc(entry.error) + '</p><button type="button" class="btn ghost" data-cloud-retry="1">重试</button></div>';
   } else if (!entry.items.length){
@@ -291,7 +304,7 @@ export function renderCloud(s: RemoteSnapshot, readySources: RemoteSource[]){
 
   var sig = JSON.stringify([cloudState.cloudSourceId, !!(s && s.personalRadarActive), (s && s.personalRadarSource) || "", cloudList.map(function(item){
     var ai = item.accountInfo || null;
-    return [item.id, item.name, item.accountFeedReady, item.accountFeedNeedsLogin, item.supportsAccountInfo,
+    return [item.id, item.name, item.platformIcon, item.accountFeedReady, item.accountFeedNeedsLogin, item.supportsAccountInfo,
       item.supportsUserPlaylists, item.supportsDailyRecommend, item.supportsPersonalRadar,
       cloudAccountFingerprint(item), ai && ai.level];
   })]);
@@ -303,7 +316,7 @@ export function renderCloud(s: RemoteSnapshot, readySources: RemoteSource[]){
   $("cloud-switch").hidden = false;
   $("cloud-switch").disabled = cloudList.length < 2;
   $("cloud-name").textContent = name;
-  $("cloud-initial").textContent = playlistMonogram(name);
+  $("cloud-initial").innerHTML = cloudMark(active);
   var profile = info && info.profile && info.profile.nickname;
   $("cloud-source-meta").textContent = active.accountFeedReady
     ? [profile || "已登录", info && info.level].filter(Boolean).join(" · ")
@@ -313,6 +326,7 @@ export function renderCloud(s: RemoteSnapshot, readySources: RemoteSource[]){
     var on = item.id === active.id;
     var label = item.accountFeedReady ? "已登录" : item.accountInfo && item.accountInfo.status === "expired" ? "已过期" : "未登录";
     return '<button type="button" class="sheet-option' + (on ? ' on' : '') + '" data-cloud-source="' + esc(item.id) + '" aria-pressed="' + on + '">'
+      + '<span class="platform-mark" aria-hidden="true">' + cloudMark(item) + '</span>'
       + '<span>' + esc(item.name) + '</span><span class="account-label">' + label + '</span></button>';
   }).join("");
 

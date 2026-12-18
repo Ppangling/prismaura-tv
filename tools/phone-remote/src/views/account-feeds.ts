@@ -5,7 +5,7 @@ import { cloudState, hostName, sessionState, sheetsState } from "../store/state"
 import { preview } from "../api/config";
 import { $, esc, toast } from "./dom";
 import { platformIcon, trackCover } from "./artwork";
-import { cloudAccountFingerprint, cloudAccountProfileKey, cloudEntryFor, feedPlaylistRowsMarkup, findCloudSourceById, isAccountFeedSessionChanged, loadCloudPlaylists, renderCloudPlaylists } from "./cloud";
+import { cloudAccountFingerprint, cloudAccountProfileKey, cloudEntryFor, feedPlaylistRowsMarkup, feedSkeleton, findCloudSourceById, isAccountFeedSessionChanged, loadCloudPlaylists, renderCloudPlaylists } from "./cloud";
 
 /* ---- 账号内容浏览（我的歌单 / 每日推荐 / 私人雷达） ---- */
 function feedTitleFor(kind){
@@ -98,7 +98,7 @@ export function renderAccountFeedSheet(resetScroll){
       + '<button type="button" data-feed-tv-sheet="' + Number(sh.itemIndex) + '"' + (af.search && !sh.token ? ' disabled' : '') + '>在' + esc(hostName(sessionState.snapshot)) + '打开</button>'
       + '</div>';
     if (sh.loading && !sh.items.length){
-      html += '<p class="feed-status">正在加载曲目…</p>';
+      html += feedSkeleton("tracks");
     } else if (sh.error && !sh.items.length){
       html += '<div class="feed-error"><p>' + esc(sh.error) + '</p><button type="button" class="btn ghost" data-feed-retry="1">重试</button></div>';
     } else if (!sh.items.length){
@@ -120,7 +120,7 @@ export function renderAccountFeedSheet(resetScroll){
       + '<button type="button" data-feed-refresh="1"' + (pBusy ? ' disabled' : '') + '>' + (af.loading ? '刷新中…' : '刷新') + '</button>'
       + '</div>';
     if (af.loading && !af.items.length){
-      html += '<p class="feed-status">正在加载歌单…</p>';
+      html += feedSkeleton("playlists");
     } else if (af.error && !af.items.length){
       html += '<div class="feed-error"><p>' + esc(af.error) + '</p><button type="button" class="btn ghost" data-feed-retry="1">重试</button></div>';
     } else if (!af.items.length){
@@ -143,7 +143,7 @@ export function renderAccountFeedSheet(resetScroll){
       + '<button type="button" data-feed-refresh="1"' + (tBusy ? ' disabled' : '') + '>' + (af.loading ? '刷新中…' : '刷新') + '</button>'
       + '</div>';
     if (af.loading && !af.items.length){
-      html += '<p class="feed-status">正在加载曲目…</p>';
+      html += feedSkeleton("tracks");
     } else if (af.error && !af.items.length){
       html += '<div class="feed-error"><p>' + esc(af.error) + '</p><button type="button" class="btn ghost" data-feed-retry="1">重试</button></div>';
     } else if (!af.items.length){
@@ -159,7 +159,6 @@ export function renderAccountFeedSheet(resetScroll){
       }
     }
   }
-  $("sheet").classList.add("wide");
   openSheet(title, html, "accountFeed");
   if (resetScroll){
     requestAnimationFrame(function(){ if (sheetsState.sheetOpen && sheetsState.sheetKind === "accountFeed") $("sheet-body").scrollTop = 0; });

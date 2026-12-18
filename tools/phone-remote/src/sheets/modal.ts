@@ -2,14 +2,14 @@ import { dismissFeedback, poll, send, submitAction } from "../api/client";
 import type { ChoicePreferenceKey, RemoteSnapshot } from "../api/snapshot";
 import { cloudState, hostName, isPlaybackLoading, modeShort, navigationState, preferencesState, qualityName, searchState, sessionState, sheetsState, sourcesState } from "../store/state";
 import { $, esc, tick, toast, type FocusTarget } from "../views/dom";
-import { trackCover } from "../views/artwork";
+import { platformIcon, trackCover } from "../views/artwork";
 import { importCapableSources, preferenceValue, render } from "../views/player";
 import { isAccountFeedSessionChanged, syncAccountFeedSession } from "../views/cloud";
 import { accountMarkup, healthMarkup, sourceNode } from "../views/sources";
 
 type RemoteSource = RemoteSnapshot["sources"][number];
 
-export function preferenceChoices(key: keyof RemoteSnapshot, s: RemoteSnapshot){
+export function preferenceChoices(key: keyof RemoteSnapshot, s: RemoteSnapshot): {id:string; label:string; platformIcon?:string}[]{
   if (key === "mode") return [{id:"sequential",label:"顺序播放"},{id:"repeat_all",label:"列表循环"},{id:"repeat_one",label:"单曲循环"},{id:"shuffle",label:"随机播放"}];
   if (key === "preferredQuality" || key === "quality") return Array.from(new Set(["low","standard","high","super"].concat(s.preferredQuality || s.quality || []))).map(function(id){ return {id:id,label:qualityName(id)}; });
   if (key === "loudnessTargetLufs") return [{id:"-14",label:"响亮（-14 LUFS）"},{id:"-16",label:"标准（-16 LUFS）"},{id:"-18",label:"柔和（-18 LUFS）"}];
@@ -23,7 +23,7 @@ export function preferenceChoices(key: keyof RemoteSnapshot, s: RemoteSnapshot){
   if (key === "playerIdleMinutes") return [{id:"3",label:"3 分钟"},{id:"5",label:"5 分钟"},{id:"10",label:"10 分钟"}];
   if (key === "playerIdleAction") return [{id:"gallery",label:"氛围画框"},{id:"immersion",label:"沉浸歌词"},{id:"screen_off",label:"纯黑熄屏"}];
   var capability = key === "recommendationSource" ? "supportsRecommendations" : key === "chartSource" ? "supportsCharts" : null;
-  return capability ? (s.sources || []).filter(function(source){ return source.enabled && source[capability]; }).map(function(source){ return {id:source.id,label:source.name}; }) : [];
+  return capability ? (s.sources || []).filter(function(source){ return source.enabled && source[capability]; }).map(function(source){ return {id:source.id,label:source.name,platformIcon:source.platformIcon}; }) : [];
 }
 export function showPreference(key: ChoicePreferenceKey){
   if (!sessionState.snapshot) return;
@@ -34,7 +34,7 @@ export function showPreference(key: ChoicePreferenceKey){
   sheetsState.sheetPreferenceSignature = JSON.stringify([current, choices, !!sessionState.snapshot.restoreBusy]);
   openSheet(control.querySelector("b").textContent, choices.map(function(choice){
     var on = choice.id === current;
-    return '<button type="button" class="sheet-option' + (on ? ' on' : '') + '" data-setting-choice="' + esc(choice.id) + '" aria-pressed="' + on + '"><span>' + esc(choice.label) + '</span>' + (on ? tick : '') + '</button>';
+    return '<button type="button" class="sheet-option' + (on ? ' on' : '') + '" data-setting-choice="' + esc(choice.id) + '" aria-pressed="' + on + '">' + platformIcon(choice.platformIcon) + '<span>' + esc(choice.label) + '</span>' + (on ? tick : '') + '</button>';
   }).join(""), "preference");
 }
 function lyricFallbackChoices(s: RemoteSnapshot){
@@ -76,7 +76,7 @@ function radioSourcesSignatureOf(s: RemoteSnapshot | null){
   var list = radioCapableSources(s);
   return JSON.stringify([
     (s && s.radioSources) || [],
-    list.map(function(i){ return [i.id, i.name, radioSourceDesc(i)]; }),
+    list.map(function(i){ return [i.id, i.name, i.platformIcon, radioSourceDesc(i)]; }),
     !!(s && s.restoreBusy),
     preferencesState.pendingPreferences.has("radioSources")
   ]);
@@ -96,7 +96,7 @@ export function showRadioSources(){
       var on = selectedIds.indexOf(source.id) >= 0;
       var desc = radioSourceDesc(source);
       return '<button type="button" class="sheet-option' + (on ? ' on' : '') + '" data-radio-source-opt="' + esc(source.id) + '" aria-pressed="' + on + '"' + (busy ? ' disabled' : '') + '>'
-        + '<span>' + esc(source.name) + (desc ? '<small>' + esc(desc) + '</small>' : '') + '</span>' + (on ? tick : '') + '</button>';
+        + platformIcon(source.platformIcon) + '<span>' + esc(source.name) + (desc ? '<small>' + esc(desc) + '</small>' : '') + '</span>' + (on ? tick : '') + '</button>';
     }).join("");
   openSheet("极光电台音源 · 可多选", body, "radioSources");
 }
@@ -187,7 +187,7 @@ export function showSourcePlatformSheet(id: string){
 export function showSheetImportSource(){
   if (!sessionState.snapshot) return;
   var list = importCapableSources(sessionState.snapshot);
-  sheetsState.sheetImportSourceSignature = JSON.stringify([sheetsState.sheetImportSourceId, list.map(function(i){ return [i.id, i.name]; })]);
+  sheetsState.sheetImportSourceSignature = JSON.stringify([sheetsState.sheetImportSourceId, list.map(function(i){ return [i.id, i.name, i.platformIcon]; })]);
   var autoOn = !sheetsState.sheetImportSourceId;
   var html = '<p class="meta">选择指定音源后，导入失败时仅会尝试同平台其他音源，不再试无关平台。</p>'
     + '<button type="button" class="sheet-option' + (autoOn ? ' on' : '') + '" data-sheet-import-source="" aria-pressed="' + autoOn + '">'
@@ -195,7 +195,7 @@ export function showSheetImportSource(){
     + list.map(function(item){
       var on = item.id === sheetsState.sheetImportSourceId;
       return '<button type="button" class="sheet-option' + (on ? ' on' : '') + '" data-sheet-import-source="' + esc(item.id) + '" aria-pressed="' + on + '">'
-        + '<span>' + esc(item.name) + '</span>' + (on ? tick : '') + '</button>';
+        + platformIcon(item.platformIcon) + '<span>' + esc(item.name) + '</span>' + (on ? tick : '') + '</button>';
     }).join("");
   openSheet("选择导入音源", html, "sheetImportSource");
 }
@@ -318,6 +318,7 @@ export function openSheet(title: string, html: string, kind: string){
   $("sheet-body").hidden = fixed;
   $("sheet-body").innerHTML = fixed ? "" : html || '<p class="sheet-empty">没有可显示的内容</p>';
   var sheet = $("sheet");
+  sheet.classList.toggle("feed-sheet", kind === "accountFeed");
   sheet.hidden = false;
   sheetsState.sheetOpen = true;
   document.querySelector(".shell").setAttribute("inert", "");
@@ -350,7 +351,6 @@ export function closeSheet(fromHistory?: boolean){
   cloudState.accountFeed = null;
   cloudState.accountFeedReqId++;
   sheet.classList.remove("on");
-  sheet.classList.remove("wide");
   if ($("plugin-replacement").hidden){
     document.querySelector(".shell").removeAttribute("inert");
     document.querySelector(".shell").removeAttribute("aria-hidden");
@@ -581,7 +581,7 @@ export function showSources(){
   openSheet("搜索音源 · 可多选", all + enabled.map(function(item){
     var on = chosen.indexOf(item.id) >= 0;
     return '<button class="sheet-option' + (on ? " on" : "") + '" data-search-source="' + esc(item.id) + '">'
-      + "<span>" + esc(item.name) + "</span>" + (on ? tick : "") + "</button>";
+      + platformIcon(item.platformIcon) + "<span>" + esc(item.name) + "</span>" + (on ? tick : "") + "</button>";
   }).join("") + '<p class="sheet-empty">不选任何音源即全部一起搜</p>', "sources");
 }
 export function syncSheet(){
@@ -638,7 +638,7 @@ export function syncSheet(){
   if (sheetsState.sheetOpen && sheetsState.sheetKind === "sheetImportSource"){
     var impList = importCapableSources(sessionState.snapshot);
     if (!impList.length){ closeSheet(); return; }
-    var impSig = JSON.stringify([sheetsState.sheetImportSourceId, impList.map(function(i){ return [i.id, i.name]; })]);
+    var impSig = JSON.stringify([sheetsState.sheetImportSourceId, impList.map(function(i){ return [i.id, i.name, i.platformIcon]; })]);
     if (impSig !== sheetsState.sheetImportSourceSignature) showSheetImportSource();
   }
   if (sheetsState.sheetOpen && sheetsState.sheetKind === "subscriptions"){
