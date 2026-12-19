@@ -52,6 +52,11 @@ object PluginRenew {
 
     @Volatile private var started = false
 
+    /** 一次续期的结果：换到新凭据 / 平台说不用换 / 这次没续上。 */
+    enum class RenewOutcome { ROTATED, SKIPPED, FAILED }
+
+    data class RenewResult(val outcome: RenewOutcome, val message: String? = null)
+
     /** 进程级调度：只在 App 运行期间存在，退到后台/退出即随进程停掉，不做常驻保活。 */
     fun start(context: Context) {
         if (started) return
@@ -72,6 +77,19 @@ object PluginRenew {
             }
             Log.i(TAG, "登录态续期已启动：每 ${BASE_INTERVAL_MS / 60_000} 分钟检查一次已登录音源")
         }
+    }
+
+    /**
+     * 用户主动触发的一次续期（配置页「刷新账号状态」会先走这里再查账号状态）。
+     * 与后台轮次唯一的区别：不看 `next:` 闸门——用户点了就试一次；
+     * 插件内部的票龄闸门照旧生效，所以连点几次也不会反复换票。
+     */
+    suspend fun renewNow(plugins: Plugins, plugin: Plugin, context: Context): RenewResult {
+        if (!plugin.capabilities.has("renewLogin") || plugin.source.isBlank()) {
+            return RenewResult(RenewOutcome.SKIPPED)
+        }
+        if (!isLoggedIn(plugins, plugin)) return RenewResult(RenewOutcome.SKIPPED)
+        return renewOnce(plugins, plugin, context.getSharedPreferences(PREFS, Context.MODE_PRIVATE))
     }
 
     /** 跑一轮续期；重叠调用直接跳过，避免和上一轮抢同一个 WebView worker。 */
@@ -103,7 +121,7 @@ object PluginRenew {
             if (!plugin.capabilities.has("renewLogin")) continue
             if (!isLoggedIn(plugins, plugin)) continue
             if (prefs.getLong("next:${plugin.id}", 0L) > now) continue
-            renewOne(plugins, plugin, prefs)
+            renewOnce(plugins, plugin, prefs)
         }
     }
 
@@ -120,7 +138,7 @@ object PluginRenew {
         }
     }
 
-    private suspend fun renewOne(plugins: Plugins, plugin: Plugin, prefs: SharedPreferences) {
+    private suspend fun renewOnce(plugins: Plugins, plugin: Plugin, prefs: SharedPreferences): RenewResult {
         val id = plugin.id
         val raw = try {
             plugins.client.call(
@@ -134,24 +152,27 @@ object PluginRenew {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            fail(prefs, id, e.message ?: "续期调用失败")
-            return
+            val why = e.message ?: "续期调用失败"
+            fail(prefs, id, why)
+            return RenewResult(RenewOutcome.FAILED, why)
         }
 
         val payload = raw as? JSONObject
         val deadState = payload?.optString("state").orEmpty().lowercase()
         if (deadState in deadStates) {
-            fail(prefs, id, payload?.optString("message").takeIf { !it.isNullOrBlank() } ?: "平台回报登录态已失效")
-            return
+            val why = payload?.optString("message").takeIf { !it.isNullOrBlank() } ?: "平台回报登录态已失效"
+            fail(prefs, id, why)
+            return RenewResult(RenewOutcome.FAILED, why)
         }
 
         val returned = credentialsOf(payload)
         if (returned == null) {
             succeed(prefs, id, rotated = false)
-            return
+            return RenewResult(RenewOutcome.SKIPPED, "平台没有可换的新凭据")
         }
 
-        val live = plugins.state.value.plugins.firstOrNull { it.id == id } ?: return
+        val live = plugins.state.value.plugins.firstOrNull { it.id == id }
+            ?: return RenewResult(RenewOutcome.SKIPPED)
         val writable = declaredCredentialKeys(live)
         val merged = JSONObject(live.variables.toString())
         var changed = 0
@@ -164,7 +185,7 @@ object PluginRenew {
         }
         if (changed == 0) {
             succeed(prefs, id, rotated = false)
-            return
+            return RenewResult(RenewOutcome.SKIPPED, "凭据未变化")
         }
         try {
             /* 走正式写回通道：清账号缓存、失效脚本缓存、刷新能力，和用户手填保存后的行为一致。
@@ -172,10 +193,13 @@ object PluginRenew {
             plugins.setVariables(id, merged)
             succeed(prefs, id, rotated = true)
             Log.i(TAG, "已写回 $changed 项续期凭据：${plugin.displayName}")
+            return RenewResult(RenewOutcome.ROTATED, "已写回 $changed 项续期凭据")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            fail(prefs, id, e.message ?: "写回续期凭据失败")
+            val why = e.message ?: "写回续期凭据失败"
+            fail(prefs, id, why)
+            return RenewResult(RenewOutcome.FAILED, why)
         }
     }
 

@@ -32,6 +32,7 @@ import org.json.JSONObject
 import tv.prism.sources.AccountFeedType
 import tv.prism.sources.MusicPlatform
 import tv.prism.sources.Plugin
+import tv.prism.sources.PluginRenew
 import tv.prism.sources.Plugins
 import tv.prism.sources.SourcePlatforms
 import tv.prism.sources.accountCredentialsFingerprint
@@ -124,6 +125,9 @@ internal fun PluginConfig(
     val accountInfo = accountCache[plugin.id]
     var accountLoading by remember(plugin.id) { mutableStateOf(false) }
     var accountRefreshToken by remember(plugin.id) { mutableIntStateOf(0) }
+    /* 手动「刷新账号状态」时顺带续期：renewing 是进行态，renewLabel 是临时的结果提示（10 秒后自动清空） */
+    var accountRenewing by remember(plugin.id) { mutableStateOf(false) }
+    var accountRenewLabel by remember(plugin.id) { mutableStateOf<String?>(null) }
     var clockTick by remember(plugin.id) { mutableLongStateOf(System.currentTimeMillis()) }
     val hasFields = entries.isNotEmpty()
     val canLoginQr = plugin.metadata.optBoolean("loginQr")
@@ -185,22 +189,59 @@ internal fun PluginConfig(
             else -> backFocus
         }
     val dirty = entries.any { (_, key) -> values[key].orEmpty() != plugin.variables.optString(key) }
-    /* Display-only account check: never gates playback, quality selection, or plugin invocation. */
-    fun refreshAccountInfo(target: Plugin? = null) {
+    /* Display-only account check: never gates playback, quality selection, or plugin invocation.
+       allowRenew 只在用户亲手点「刷新账号状态」时为 true：先让插件续一次凭据，再用最新凭据查状态。
+       自动检查（进入页面、凭据变更后）保持原路径，不会主动换票。 */
+    fun refreshAccountInfo(target: Plugin? = null, allowRenew: Boolean = false) {
         if (!canAccountInfo) return
         val resolved =
             target ?: plugins.state.value.plugins.firstOrNull { it.id == plugin.id } ?: plugin
         val token = ++accountRefreshToken
         accountLoading = true
+        if (allowRenew) {
+            accountRenewing = true
+            accountRenewLabel = null
+        }
         operationScope.launch {
+            var current = resolved
+            var renewed: PluginRenew.RenewResult? = null
             try {
-                plugins.fetchAccountInfo(resolved, context)
+                if (allowRenew && resolved.capabilities.has("renewLogin")) {
+                    renewed = try {
+                        PluginRenew.renewNow(plugins, resolved, context)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        PluginRenew.RenewResult(PluginRenew.RenewOutcome.FAILED, e.message)
+                    }
+                    /* 续期会写回新凭据：重新取一次音源，否则查状态用的还是旧凭据 */
+                    if (renewed.outcome == PluginRenew.RenewOutcome.ROTATED) {
+                        current = plugins.state.value.plugins.firstOrNull { it.id == plugin.id } ?: current
+                    }
+                }
+                if (accountRefreshToken == token) accountRenewing = false
+                plugins.fetchAccountInfo(current, context)
             } finally {
                 if (accountRefreshToken == token) {
                     accountLoading = false
+                    accountRenewing = false
                     clockTick = System.currentTimeMillis()
+                    when (renewed?.outcome) {
+                        PluginRenew.RenewOutcome.ROTATED -> accountRenewLabel = "已续期"
+                        PluginRenew.RenewOutcome.SKIPPED -> accountRenewLabel = "无需续期"
+                        PluginRenew.RenewOutcome.FAILED -> accountRenewLabel = "续期失败"
+                        null -> Unit
+                    }
                 }
             }
+        }
+    }
+
+    /* 续期结果只在副标题位置停留 10 秒，不占常驻位置 */
+    LaunchedEffect(accountRenewLabel) {
+        if (accountRenewLabel != null) {
+            delay(10_000)
+            accountRenewLabel = null
         }
     }
     LaunchedEffect(plugin.id, canAccountInfo) {
@@ -397,10 +438,13 @@ internal fun PluginConfig(
                     info = accountInfo,
                     loading = accountLoading,
                     nowMs = clockTick,
+                    renewing = accountRenewing,
+                    renewLabel = accountRenewLabel,
                     refreshAction = {
                         PluginAccountRefreshAction(
                             loading = accountLoading,
-                            onClick = { if (!accountLoading) refreshAccountInfo() },
+                            renewing = accountRenewing,
+                            onClick = { if (!accountLoading) refreshAccountInfo(allowRenew = true) },
                             modifier = Modifier.keepFocusVisible()
                                 .focusRequester(accountRefreshFocus)
                                 .focusProperties {
