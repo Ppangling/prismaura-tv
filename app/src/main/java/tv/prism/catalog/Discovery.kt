@@ -31,6 +31,7 @@ data class PluginCapabilities(private val metadata: JSONObject) {
         if (has("importSheet")) add("歌单导入")
         if (has("importItem")) add("单曲导入")
         if (has("loginQr")) add("扫码登录")
+        if (has("renewLogin")) add("登录续期")
         if (has("hotSearch")) add("热搜")
         if (userPlaylists) add("账号歌单")
         if (dailyRecommend) add("每日推荐")
@@ -377,7 +378,7 @@ internal object Discovery {
         return slots.map { it.first }
     }
 
-    const val QUICK_CATEGORY_SLOTS = 3
+    const val QUICK_CATEGORY_SLOTS = 6
 
     /** Only expose scenes that match real tags; keep the complete original tag for plugin calls. */
     fun scenes(tags: List<JSONObject>): List<Pair<String, JSONObject>> = listOf(

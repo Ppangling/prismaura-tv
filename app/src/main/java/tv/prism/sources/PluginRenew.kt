@@ -1,0 +1,222 @@
+package tv.prism.sources
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Prism 扩展能力：登录态续期（`renewLogin`）。
+ *
+ * 分工：平台私有刷新（refresh token 交换、cookie 轮换、重新握手…）全部由插件在 `renewLogin()`
+ * 里完成；宿主只做三件事——运行期定时调用、把返回的凭据写回音源配置、失败退避。宿主不解析
+ * 任何平台字段，也不会因为续期失败把登录态判成"已失效"，避免静默登出。
+ *
+ * 插件返回值约定：
+ * - `{ "variables": { "cookie": "…" } }`：写回这些键（宿主只写音源已声明/已有的键）
+ * - `{ "cookie": "…" }`：等价于只写回 cookie
+ * - 空对象或没有凭据字段：本次无需更新（算成功，可能平台侧没什么可换）
+ * - `{ "state": "expired" | "unauthenticated" | "failed" }`：本次续期失败，按失败退避
+ *
+ * 写回优先级：续期结果直接写进音源配置的同名项，所以对请求生效值来说高于用户手填值——手填值
+ * 会被服务端认可的新值替代，设置页显示的值也和实际请求用的值保持一致（不再"看着过期其实能用"）。
+ */
+object PluginRenew {
+    private const val TAG = "PrismRenew"
+    private const val PREFS = "plugin_renew"
+
+    /** 基础周期：一小时检查一次（同一轮里逐个音源串行）。 */
+    const val BASE_INTERVAL_MS = 60 * 60 * 1000L
+    /* 冷启动先歇两分钟，别和首屏加载抢 WebView 和网络。 */
+    private const val FIRST_DELAY_MS = 2 * 60 * 1000L
+    private const val MAX_BACKOFF_MS = 6 * 60 * 60 * 1000L
+        private const val RENEW_TIMEOUT_MS = 30_000L
+
+    /* 认作"登录态"的变量名；只是用来判断这个音源是否值得调用 renewLogin，不参与任何解析。 */
+    private val credentialKey = Regex("(?i)cookie|token|skey|keyst|session|auth|credential|music_u")
+    private val deadStates = setOf("expired", "unauthenticated", "failed", "invalid", "revoked")
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val gate = Mutex()
+    private val failures = ConcurrentHashMap<String, Int>()
+
+    @Volatile private var started = false
+
+    /** 进程级调度：只在 App 运行期间存在，退到后台/退出即随进程停掉，不做常驻保活。 */
+    fun start(context: Context) {
+        if (started) return
+        synchronized(this) {
+            if (started) return
+            started = true
+            val appContext = context.applicationContext
+            scope.launch {
+                delay(FIRST_DELAY_MS)
+                while (isActive) {
+                    runCatching { pass(appContext) }
+                        .onFailure {
+                            if (it is CancellationException) throw it
+                            Log.w(TAG, "续期轮次异常：${it.message}")
+                        }
+                    delay(BASE_INTERVAL_MS)
+                }
+            }
+            Log.i(TAG, "登录态续期已启动：每 ${BASE_INTERVAL_MS / 60_000} 分钟检查一次已登录音源")
+        }
+    }
+
+    /** 跑一轮续期；重叠调用直接跳过，避免和上一轮抢同一个 WebView worker。 */
+    suspend fun pass(context: Context) {
+        if (!gate.tryLock()) return
+        try {
+            runPass(context)
+        } finally {
+            gate.unlock()
+        }
+    }
+
+    /** 上次结果摘要，给设置页/诊断看，不参与任何判断。 */
+    fun lastOutcome(context: Context, pluginId: String): String? =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("err:$pluginId", null)
+            ?: context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getLong("okAt:$pluginId", 0L)
+                .takeIf { it > 0L }
+                ?.let { "上次续期成功" }
+
+    private suspend fun runPass(context: Context) {
+        val plugins = AppPlugins.get(context)
+        val snapshot = plugins.state.value.plugins
+        if (snapshot.isEmpty()) return
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        for (plugin in snapshot) {
+            if (!plugin.enabled || plugin.source.isBlank()) continue
+            if (!plugin.capabilities.has("renewLogin")) continue
+            if (!isLoggedIn(plugins, plugin)) continue
+            if (prefs.getLong("next:${plugin.id}", 0L) > now) continue
+            renewOne(plugins, plugin, prefs)
+        }
+    }
+
+    /* 已登录才续期：优先看宿主的账号状态快照，取不到再退回"配置里有凭据"这个弱判断。 */
+    private fun isLoggedIn(plugins: Plugins, plugin: Plugin): Boolean {
+        when (plugins.cachedAccountInfo(plugin.id)?.status) {
+            AccountStatus.AUTHENTICATED -> return true
+            AccountStatus.UNAUTHENTICATED, AccountStatus.EXPIRED -> return false
+            AccountStatus.UNKNOWN, null -> Unit
+        }
+        val variables = plugin.variables
+        return variables.keys().asSequence().any { key ->
+            credentialKey.containsMatchIn(key) && variables.optString(key).isNotBlank()
+        }
+    }
+
+    private suspend fun renewOne(plugins: Plugins, plugin: Plugin, prefs: SharedPreferences) {
+        val id = plugin.id
+        val raw = try {
+            plugins.client.call(
+                plugin.source,
+                plugin.variables,
+                "renewLogin",
+                JSONArray(),
+                id,
+                timeoutMs = RENEW_TIMEOUT_MS,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            fail(prefs, id, e.message ?: "续期调用失败")
+            return
+        }
+
+        val payload = raw as? JSONObject
+        val deadState = payload?.optString("state").orEmpty().lowercase()
+        if (deadState in deadStates) {
+            fail(prefs, id, payload?.optString("message").takeIf { !it.isNullOrBlank() } ?: "平台回报登录态已失效")
+            return
+        }
+
+        val returned = credentialsOf(payload)
+        if (returned == null) {
+            succeed(prefs, id, rotated = false)
+            return
+        }
+
+        val live = plugins.state.value.plugins.firstOrNull { it.id == id } ?: return
+        val writable = declaredCredentialKeys(live)
+        val merged = JSONObject(live.variables.toString())
+        var changed = 0
+        returned.keys().forEach { key ->
+            if (key.isBlank() || key !in writable) return@forEach
+            val value = returned.optString(key)
+            if (value.isBlank() || value == live.variables.optString(key)) return@forEach
+            merged.put(key, value)
+            changed++
+        }
+        if (changed == 0) {
+            succeed(prefs, id, rotated = false)
+            return
+        }
+        try {
+            /* 走正式写回通道：清账号缓存、失效脚本缓存、刷新能力，和用户手填保存后的行为一致。
+               写回后配置里的值就是服务端认可的新值，因此对请求来说它天然优先于旧的手填值。 */
+            plugins.setVariables(id, merged)
+            succeed(prefs, id, rotated = true)
+            Log.i(TAG, "已写回 $changed 项续期凭据：${plugin.displayName}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            fail(prefs, id, e.message ?: "写回续期凭据失败")
+        }
+    }
+
+    /** 收口插件返回：优先 `variables`，其次 `credentials`/`data`，最后裸 `cookie`。 */
+    private fun credentialsOf(payload: JSONObject?): JSONObject? {
+        if (payload == null) return null
+        listOf("variables", "credentials", "data").forEach { key ->
+            payload.optJSONObject(key)?.let { if (it.length() > 0) return it }
+        }
+        val cookie = payload.optString("cookie")
+        if (cookie.isNotBlank()) return JSONObject().put("cookie", cookie)
+        return null
+    }
+
+    /** 可写回的键：音源已有的键，或插件在 userVariables 里声明过的键。 */
+    private fun declaredCredentialKeys(plugin: Plugin): Set<String> = buildSet {
+        plugin.variables.keys().forEach { add(it) }
+        val declared = plugin.metadata.optJSONArray("userVariables") ?: JSONArray()
+        for (i in 0 until declared.length()) {
+            declared.optJSONObject(i)?.optString("key")?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }
+    }
+
+    private fun succeed(prefs: SharedPreferences, id: String, rotated: Boolean) {
+        failures.remove(id)
+        prefs.edit()
+            .putLong("okAt:$id", System.currentTimeMillis())
+            .putLong("next:$id", System.currentTimeMillis() + BASE_INTERVAL_MS)
+            .remove("err:$id")
+            .apply()
+        Log.i(TAG, "$id 续期完成（${if (rotated) "已换新凭据" else "无需更新"}）")
+    }
+
+    private fun fail(prefs: SharedPreferences, id: String, why: String) {
+        val count = (failures[id] ?: 0) + 1
+        failures[id] = count
+        val backoff = (BASE_INTERVAL_MS shl (count - 1).coerceAtMost(4)).coerceAtMost(MAX_BACKOFF_MS)
+        prefs.edit()
+            .putLong("next:$id", System.currentTimeMillis() + backoff)
+            .putString("err:$id", why)
+            .apply()
+        Log.w(TAG, "$id 续期失败（第 $count 次，${backoff / 60_000} 分钟后重试）：$why")
+    }
+}

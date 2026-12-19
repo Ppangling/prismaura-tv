@@ -23,7 +23,8 @@ android {
     namespace = "tv.prism"
     compileSdk = 37
     defaultConfig {
-        applicationId = "tv.prism"
+        applicationId = providers.gradleProperty("appApplicationId").orElse("tv.prism").get()
+        manifestPlaceholders["appLabel"] = providers.gradleProperty("appLabel").orElse("极光音乐").get()
         minSdk = 23
         targetSdk = 34
         versionCode = providers.gradleProperty("appVersionCode").orElse("1").get().toInt()

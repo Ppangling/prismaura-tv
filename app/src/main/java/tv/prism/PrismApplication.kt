@@ -77,6 +77,9 @@ class PrismApplication : Application(), ImageLoaderFactory, Configuration.Provid
     override fun onCreate() {
         super.onCreate()
         processStartedAtMs = android.os.SystemClock.elapsedRealtime()
+        /* 登录态续期：插件实现 renewLogin 就由这里定时调度；只在进程存活期间跑，不做常驻保活。 */
+        runCatching { tv.prism.sources.PluginRenew.start(this) }
+            .onFailure { android.util.Log.w("PrismApplication", "续期调度启动失败：${it.message}") }
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             try {
