@@ -230,6 +230,7 @@ internal fun PluginConfig(
                         PluginRenew.RenewOutcome.ROTATED -> accountRenewLabel = "已续期"
                         PluginRenew.RenewOutcome.SKIPPED -> accountRenewLabel = "无需续期"
                         PluginRenew.RenewOutcome.FAILED -> accountRenewLabel = "续期失败"
+                        PluginRenew.RenewOutcome.NEEDS_LOGIN -> accountRenewLabel = "需重新登录"
                         null -> Unit
                     }
                 }
