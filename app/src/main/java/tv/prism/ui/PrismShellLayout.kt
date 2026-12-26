@@ -1027,7 +1027,7 @@ internal fun MainActivity.runLibraryBatchFromShell(
 ) {
     val keys = libraryViewModel.state.value.selected
     if (keys.isEmpty()) {
-        status = "先用确定键选中要处理的条目"
+        status = "请先选中要处理的条目"
         return
     }
     val playlistId = selectedPlaylist?.id

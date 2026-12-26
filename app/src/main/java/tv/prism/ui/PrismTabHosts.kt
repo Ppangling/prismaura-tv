@@ -592,7 +592,7 @@ internal fun MainActivity.LibraryTabHost(
                 exitManage = { latestOnExitLibraryManage() },
                 onBack = { onBackPressedDispatcher.onBackPressed() },
                 confirmSelection = {
-                    if (libraryViewModel.state.value.selected.isEmpty()) status = "先用确定键选中要处理的条目"
+                    if (libraryViewModel.state.value.selected.isEmpty()) status = "请先选中要处理的条目"
                     else overlays.confirmBatchOpen = true
                 },
                 showListMenu = {

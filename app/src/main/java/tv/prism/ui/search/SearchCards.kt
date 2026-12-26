@@ -7,7 +7,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -101,6 +100,7 @@ import tv.prism.ui.widgets.rememberDelayedFocusHint
 import tv.prism.ui.widgets.rememberSkeletonPulse
 import tv.prism.ui.widgets.rememberVisualFocusActive
 import tv.prism.ui.widgets.rememberVisualHoverActive
+import tv.prism.ui.widgets.trackMoreAction
 import tv.prism.ui.widgets.tvClickable
 
 internal fun searchTypeLabel(
@@ -1012,10 +1012,7 @@ internal fun SearchTrackRow(
             }
             if ((inTouchMode || hovered) && onMore != null) {
                 Box(
-                    Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = onMore),
+                    Modifier.size(44.dp).trackMoreAction(onMore),
                     contentAlignment = Alignment.Center,
                 ) {
                     Glyph("more", Modifier.size(14.dp), c.muted)

@@ -19,7 +19,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +62,19 @@ private fun VipBadge(modifier: Modifier = Modifier) {
         Text("VIP", color = c.accent, fontSize = 10.sp, fontWeight = FontWeight.Medium, letterSpacing = .5.sp, maxLines = 1)
     }
 }
+
+/** 遥控器长按曲目行打开同一菜单，触控入口不单独占用方向键焦点。 */
+@Composable
+internal fun Modifier.trackMoreAction(onMore: () -> Unit): Modifier =
+    focusProperties { canFocus = false }
+        .clip(CircleShape)
+        .pointerHoverIcon(PointerIcon.Hand)
+        .semantics(mergeDescendants = true) {
+            role = Role.Button
+            contentDescription = "更多操作"
+            onClick { onMore(); true }
+        }
+        .pointerTapWithPress(onTap = onMore)
 
 @Composable
 fun PrismQueueRow(song: Song, index: Int, current: Boolean, modifier: Modifier = Modifier, onLongPress: (() -> Unit)? = null, favorite: Boolean = false, showMv: Boolean = false, subtitle: String = song.artist, onClick: () -> Unit) {
@@ -109,19 +121,10 @@ fun PrismQueueRow(song: Song, index: Int, current: Boolean, modifier: Modifier =
         }
         Text(song.durationLabel, Modifier.width(40.dp), color = c.muted, fontSize = 11.sp, style = TextStyle(fontFeatureSettings = "tnum"), textAlign = TextAlign.End, maxLines = 1)
         if (onLongPress != null && (touchFirst || rowHovered)) {
-            val currentLongPress by rememberUpdatedState(onLongPress)
             Box(
                 Modifier.padding(start = 4.dp)
                     .size(36.dp)
-                    .focusProperties { canFocus = false }
-                    .clip(CircleShape)
-                    .pointerHoverIcon(PointerIcon.Hand)
-                    .semantics(mergeDescendants = true) {
-                        role = Role.Button
-                        contentDescription = "更多操作"
-                        onClick { currentLongPress(); true }
-                    }
-                    .pointerTapWithPress { currentLongPress() },
+                    .trackMoreAction(onLongPress),
                 contentAlignment = Alignment.Center,
             ) {
                 Glyph(
@@ -360,18 +363,9 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
                 modifier = Modifier.padding(horizontal = 3.dp),
             )
             if (onLongPress != null && selected == null && (touchFirst || rowHovered)) {
-                val currentLongPress by rememberUpdatedState(onLongPress)
                 Box(
                     Modifier.size(34.dp)
-                        .focusProperties { canFocus = false }
-                        .clip(CircleShape)
-                        .pointerHoverIcon(PointerIcon.Hand)
-                        .semantics(mergeDescendants = true) {
-                            role = Role.Button
-                            contentDescription = "更多操作"
-                            onClick { currentLongPress(); true }
-                        }
-                        .pointerTapWithPress { currentLongPress() },
+                        .trackMoreAction(onLongPress),
                     contentAlignment = Alignment.Center,
                 ) {
                     Glyph("more", Modifier.size(16.dp), c.muted.copy(alpha = .78f))
@@ -493,7 +487,6 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
                     }
                 }
                 if (showMoreButton) {
-                    val currentLongPress by rememberUpdatedState(onLongPress!!)
                     Box(
                         Modifier
                             .align(Alignment.CenterEnd)
@@ -503,15 +496,7 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
                         Box(
                             Modifier.wrapContentSize(Alignment.Center, unbounded = true)
                                 .size(48.dp)
-                                .focusProperties { canFocus = false }
-                                .clip(CircleShape)
-                                .pointerHoverIcon(PointerIcon.Hand)
-                                .semantics(mergeDescendants = true) {
-                                    role = Role.Button
-                                    contentDescription = "更多操作"
-                                    onClick { currentLongPress(); true }
-                                }
-                                .pointerTapWithPress { currentLongPress() },
+                                .trackMoreAction(onLongPress!!),
                             contentAlignment = Alignment.Center,
                         ) {
                             Glyph(

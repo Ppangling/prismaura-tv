@@ -1056,7 +1056,7 @@ internal fun MainActivity.PrismShellBackHandler(
                 val now = SystemClock.elapsedRealtime()
                 if (playing && now - exitArmedAt > 2_000) {
                     exitArmedAt = now
-                    status = "再按一次返回键退出"
+                    status = "再次返回即可退出"
                     return@BackHandler
                 }
                 saveResume()
