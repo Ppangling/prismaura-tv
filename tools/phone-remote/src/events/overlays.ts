@@ -1,6 +1,6 @@
 import { dismissFeedback, poll, send, sendControl, submitAction } from "../api/client";
 import { commitSourceOrder } from "./sources";
-import { openSheet, closeSheet, openSourceConfig, preferenceChoices, removeSource, requestQueueCenter, requestQueueScrollTop, restoreMainScroll, showHomeShelves, showLyricFallbacks, showPreference, showRadioSources, searchSources, toggleDraftSource, showSourceDetail, showSourcePlatformSheet } from "../sheets/modal";
+import { openSheet, closeSheet, openSourceConfig, preferenceChoices, removeSource, requestQueueCenter, requestQueueScrollTop, updateQueueLocator, restoreMainScroll, showHomeShelves, showLyricFallbacks, showPreference, showRadioSources, searchSources, toggleDraftSource, showSourceDetail, showSourcePlatformSheet } from "../sheets/modal";
 import { cloudState, hostName, navigationState, preferencesState, searchState, sessionState, sheetsState, sourcesState } from "../store/state";
 import { $, toast, confirmAction } from "../views/dom";
 import { handleFeedActionExpired, loadAccountFeed, openAccountFeed, openAccountFeedSheet, postFeedAction, renderAccountFeedSheet } from "../views/account-feeds";
@@ -9,11 +9,13 @@ import { changeSearchFilters } from "../views/search";
 import { sourceNode } from "../views/sources";
 
 function setQueueExpanded(button: Element, expanded: boolean){
-  var remove = button.nextElementSibling as HTMLButtonElement;
-  var title = remove.getAttribute("data-queue-title") || "歌曲";
+  var actions = button.nextElementSibling as HTMLElement;
+  var title = actions.querySelector(".queue-del").getAttribute("data-queue-title") || "歌曲";
   button.setAttribute("aria-expanded", String(expanded));
   button.setAttribute("aria-label", title + (expanded ? "，收起操作" : "，更多操作"));
-  remove.hidden = !expanded;
+  actions.hidden = !expanded;
+  if (expanded) actions.scrollIntoView({block:"nearest"});
+  updateQueueLocator();
 }
 
 export function bindOverlaysEvents() {
@@ -47,6 +49,17 @@ export function bindOverlaysEvents() {
     closeSheet();
     if (selected.length !== searchState.sources.length || selected.some(id => !searchState.sources.includes(id))){
       changeSearchFilters(searchState.type, selected);
+    }
+  });
+  $("sheet-body").addEventListener("scroll", updateQueueLocator, {passive:true});
+  window.addEventListener("resize", updateQueueLocator);
+  $("queue-locate").addEventListener("click", function(){
+    var current = $("sheet-body").querySelector<HTMLButtonElement>(".queue-item.on");
+    if (current){
+      current.scrollIntoView({block:"center"});
+      current.focus({preventScroll:true});
+    } else {
+      send("queuePage", "-1", function(){ requestQueueCenter(); poll(); });
     }
   });
   $("sheet-close").addEventListener("click", function(){ closeSheet(); });
@@ -357,9 +370,9 @@ export function bindOverlaysEvents() {
     var songAction = target.closest<HTMLButtonElement>("[data-song-action]");
     if (songAction && searchState.searchActionTarget){
       var placement = songAction.getAttribute("data-song-action");
-      var payload = {key:searchState.searchActionTarget.key,generation:searchState.searchActionTarget.generation,placement:placement};
-      send("queueSearchResult", JSON.stringify(payload), function(){
-        closeSheet(); toast(placement === "next" ? "已设为下一首" : "已添加到播放队列");
+      var payload = {...searchState.searchActionTarget, placement:placement};
+      send("queueSearchResult", JSON.stringify(payload), function(result){
+        closeSheet(); toast(placement === "next" ? "已设为下一首" : result?.alreadyQueued ? "已移到队尾" : "已添加到播放队列");
       });
       return;
     }
@@ -385,6 +398,22 @@ export function bindOverlaysEvents() {
         if (button !== more) setQueueExpanded(button, false);
       });
       setQueueExpanded(more, expand);
+      return;
+    }
+    var move = target.closest<HTMLButtonElement>("[data-queue-move]");
+    if (move && !move.disabled){
+      var row = move.closest(".queue-row");
+      var item = row.querySelector(".queue-item");
+      var where = move.getAttribute("data-queue-move");
+      move.disabled = true;
+      send("queueMove", JSON.stringify({index:Number(item.getAttribute("data-queue")), key:item.getAttribute("data-queue-key"),
+        entryId:item.getAttribute("data-queue-entry"), placement:where}), function(){
+        toast(where === "next" ? "已设为下一首" : "已移到队尾");
+        var trigger = row.querySelector<HTMLButtonElement>(".queue-more");
+        setQueueExpanded(trigger, false);
+        if (trigger.isConnected) trigger.focus({preventScroll:true});
+        poll();
+      }).then(function(){ move.disabled = false; });
       return;
     }
     var queueRemove = target.closest<HTMLButtonElement>("[data-queue-remove]");

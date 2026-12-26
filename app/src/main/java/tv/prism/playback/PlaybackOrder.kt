@@ -106,6 +106,16 @@ internal class PlaybackOrder private constructor(
     }
 }
 
+/** Position in the displayed playback order, including shuffle and loop wraparound. */
+internal fun nextQueuePosition(cursor: Int, size: Int, mode: String, radio: Boolean, radar: Boolean): Int? = when {
+    size <= 1 || cursor !in 0 until size -> null
+    !radio && mode == PlaybackMode.REPEAT_ONE.id -> null
+    cursor + 1 < size -> cursor + 1
+    radio || radar -> null
+    mode == PlaybackMode.REPEAT_ALL.id || mode == PlaybackMode.SHUFFLE.id -> 0
+    else -> null
+}
+
 enum class PlaybackMode(val id: String, val label: String) {
     SEQUENTIAL("sequential", "顺序播放"),
     REPEAT_ALL("repeat_all", "列表循环"),

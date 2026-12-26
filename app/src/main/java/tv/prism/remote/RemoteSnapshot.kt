@@ -6,6 +6,7 @@ import tv.prism.canSearchLyrics
 import tv.prism.catalog.SearchEntity
 import tv.prism.library.SavedSubject
 import tv.prism.library.Song
+import tv.prism.playback.nextQueuePosition
 import tv.prism.playback.partyDurationsBefore
 import tv.prism.playback.partyWaitLabel
 import tv.prism.playback.queueRemainingLabel
@@ -145,6 +146,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             order,
             start,
             queueEntryIds,
+            SourcePlatforms.snapshot(),
             partyMode,
             if (partyMode) clientId else "",
             cursor,
@@ -179,6 +181,8 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
                 built.put(JSONObject().put("title", item.title).put("artist", item.artist).put("index", index)
                     .putRemoteArtwork(listOf(item.artwork), ArtworkUrls.Size.THUMBNAIL)
                     .put("position", pos).put("key", item.key)
+                    .put("source", item.sourceLabel.take(120))
+                    .put("duration", item.durationLabel.takeIf { item.durationSeconds > 0 }.orEmpty())
                     .apply {
                         if (entryId.isNotEmpty()) put("entryId", entryId)
                         if (requester.isNotEmpty()) put("guest", requester)
@@ -215,7 +219,9 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             cursor = cursor,
             mode = mode,
             radioActive = radioActive,
+            radarActive = personalRadarActive,
         )
+        json.put("nextQueuePosition", nextQueuePosition(cursor, order.size, mode, radioActive, personalRadarActive))
         json.put("songKey", activeSongKey)
             .put("queueEntryId", activeEntryId)
             .put("partyMode", partyMode)
@@ -461,6 +467,8 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
         sources: Set<String>,
         error: String = "",
         hot: Map<String, List<tv.prism.catalog.SearchSuggestion>> = emptyMap(),
+        queue: List<Song> = emptyList(), order: List<Int> = emptyList(), queueIndex: Int = -1,
+        queueEntryIds: List<String> = emptyList(),
     ) {
         if (hot.isNotEmpty()) json.put("searchHot", JSONObject().apply {
             hot.forEach { (type, items) ->
@@ -469,7 +477,8 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
         })
         val music = type == "music"
         val rows = if (music) songs else entities
-        val sKey = listOf(type, System.identityHashCode(rows), rows.size, generation, currentKey, term, SourcePlatforms.snapshot())
+        val sKey = listOf(type, System.identityHashCode(rows), rows.size, generation, currentKey, term, SourcePlatforms.snapshot(),
+            System.identityHashCode(queue), order, queueIndex, queueEntryIds)
         val resultsArray = memo?.getSearch(sKey) ?: (if (!music) {
             JSONArray(entities.take(200).map { entry ->
                 val subject = SavedSubject(entry.pluginId, type, entry.data, entry.sourceName)
@@ -482,13 +491,21 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
                     .putRemoteArtwork(listOf(subject.artwork), ArtworkUrls.Size.THUMBNAIL)
             })
         } else {
+            // Match enqueueEntry's first upcoming occurrence even outside the phone's queue window.
+            val upcoming = mutableMapOf<String, Int>()
+            for (pos in order.indexOf(queueIndex) + 1 until order.size) {
+                upcoming.getOrPut(queue[order[pos]].key) { pos }
+            }
             JSONArray(songs.take(200).map { track ->
+                val position = upcoming[track.key]
                 val qBadge = qualityTagOf(track).orEmpty()
                 JSONObject().put("key", track.key).put("title", track.title.take(300))
                     .put("artist", track.artist.take(200)).put("album", track.album.take(200))
                     .put("source", track.sourceLabel.take(120)).put("duration", track.durationLabel)
                     .putPlatformIcon(track.platform)
                     .put("current", track.key == currentKey)
+                    .put("queuePosition", position)
+                    .put("queueEntryId", position?.let { queueEntryIds.getOrNull(order[it]) })
                     .apply {
                         putRemoteArtwork(listOf(track.artwork), ArtworkUrls.Size.THUMBNAIL)
                         if (track.isVip) put("vip", true)
@@ -555,14 +572,13 @@ internal fun predictNextPlaybackSong(
     cursor: Int,
     mode: String,
     radioActive: Boolean,
+    radarActive: Boolean = false,
 ): Pair<Song?, Boolean> {
     if (order.isEmpty() || queue.isEmpty()) return null to false
     if (mode == "repeat_one" && !radioActive) {
         val current = order.getOrNull(cursor)?.let(queue::getOrNull)
         return current to (current != null)
     }
-    if (order.size <= 1) return null to false
-    val upcoming = order.getOrNull(cursor + 1)?.let(queue::getOrNull)
-        ?: if (mode == "repeat_all" || mode == "shuffle") order.firstOrNull()?.let(queue::getOrNull) else null
-    return upcoming to false
+    val next = nextQueuePosition(cursor, order.size, mode, radioActive, radarActive)
+    return next?.let { queue.getOrNull(order[it]) } to false
 }

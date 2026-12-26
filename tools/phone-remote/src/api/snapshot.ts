@@ -4,6 +4,8 @@ interface RemoteChoice {
 }
 
 interface RemoteQueueSong {
+  source?: string;
+  duration?: string;
   title: string;
   artist: string;
   artwork?: string;
@@ -28,6 +30,8 @@ interface RemoteSearchEntity {
 }
 
 interface RemoteSearchSong {
+  queuePosition?: number;
+  queueEntryId?: string;
   key: string;
   title: string;
   artist: string;
@@ -155,6 +159,7 @@ export interface RemoteSnapshot {
   loading?: boolean;
   playbackPhase: "Idle" | "Connecting" | "WaitingForNetwork" | "Resolving" | "Buffering" | "Switching" | "Ready" | "Failed" | "Finished";
   playbackMessage: string;
+  nextQueuePosition?: number;
   advancing: boolean;
   seekable: boolean;
   hasMv: boolean;

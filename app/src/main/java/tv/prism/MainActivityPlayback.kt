@@ -34,6 +34,7 @@ import tv.prism.playback.UnsupportedAudioEncryptionException
 import tv.prism.playback.audioMediaItem
 import tv.prism.playback.audioQualityLabel
 import tv.prism.playback.drmErrorMessageOrNull
+import tv.prism.playback.nextQueuePosition
 import tv.prism.playback.qualityAttempts
 import tv.prism.playback.qualityOptions
 import tv.prism.playback.recoveryQualities
@@ -300,7 +301,12 @@ internal fun MainActivity.enqueueSongImpl(song: Song, next: Boolean, targetEntry
     clearPreload()
     syncSessionQueueState()
     saveResume()
-    status = "${if (next) "已设为下一首" else "已添加到播放队列"}：${song.title}"
+    val action = when {
+        next -> "已设为下一首"
+        queue.size == previousSize -> "已移到队尾"
+        else -> "已添加到播放队列"
+    }
+    status = "$action：${song.title}"
 }
 
 internal fun MainActivity.removeQueueItemImpl(index: Int) {
@@ -1085,6 +1091,16 @@ internal fun MainActivity.stepImpl(direction: Int) {
 
 internal fun MainActivity.playbackIndicesImpl(): List<Int> =
     if (playMode == PlaybackMode.SHUFFLE && !ActiveQueue.radio) ActiveQueue.order.indices else queue.indices.toList()
+
+internal fun MainActivity.nextPlaybackPosition(order: List<Int>, cursor: Int = order.indexOf(queueIndex)): Int? =
+    nextQueuePosition(cursor, order.size, playMode.id, ActiveQueue.radio, ActiveQueue.personalRadar?.hasMore == true)
+
+internal fun MainActivity.queuePlacementIndex(order: List<Int>, next: Boolean): Int? {
+    if (!next) return order.lastOrNull()
+    val cursor = order.indexOf(queueIndex)
+    // Single-track repeat has no automatic successor, but the next slot may already be occupied.
+    return order.getOrNull(nextPlaybackPosition(order, cursor) ?: (cursor + 1))
+}
 
 internal fun MainActivity.nextIndexImpl(direction: Int): Int {
     val order = playbackIndices()

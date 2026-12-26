@@ -604,8 +604,12 @@ class CoreTest {
             assertEquals("当前没有正在播放的歌曲", empty.getString("error"))
             assertFalse(state().getBoolean("playerOpen"))
 
+            val current = Song("fixture", JSONObject().put("id", "remote").put("title", "遥控测试曲"))
+            val queued = Song("fixture", JSONObject().put("id", "b").put("title", "B").put("album", "原专辑"))
+            val tail = Song("fixture", JSONObject().put("id", "c").put("title", "C"))
             instrumentation.runOnMainSync {
-                activity.queue = listOf(Song("fixture", JSONObject().put("id", "remote").put("title", "遥控测试曲")))
+                activity.playMode = tv.prism.playback.PlaybackMode.SEQUENTIAL
+                ActiveQueue.replace(listOf(current, queued, tail), start = 0, radioMode = false, shuffle = false)
                 activity.queueIndex = 0
             }
             assertEquals("遥控测试曲", state().getString("title"))
@@ -618,6 +622,26 @@ class CoreTest {
                 .put("key", "missing")
             assertEquals("搜索结果已更新，请重新选择",
                 command("playSearchResult", stale.toString()).getString("error"))
+
+            // A search row can have less metadata than the queued track.
+            val result = Song("fixture", JSONObject().put("id", "b").put("title", "B"))
+            instrumentation.runOnMainSync {
+                activity.searchType = "music"
+                activity.searchViewModel.setPage(SearchResultsPage(songs = listOf(result)))
+            }
+            val snapshot = state()
+            val row = snapshot.getJSONArray("searchResults").getJSONObject(0)
+            assertEquals(snapshot.getInt("nextQueuePosition"), row.getInt("queuePosition"))
+            val move = JSONObject().put("generation", snapshot.getInt("searchGeneration")).put("key", result.key)
+                .put("entryId", row.getString("queueEntryId")).put("placement", "last").toString()
+            assertTrue(command("queueSearchResult", move).getBoolean("alreadyQueued"))
+            assertFalse(command("queueSearchResult", move).getBoolean("ok"))
+            instrumentation.runOnMainSync {
+                assertEquals(listOf(current, tail, queued), activity.queue)
+                assertSame(queued, activity.queue.last())
+                assertEquals(row.getString("queueEntryId"), ActiveQueue.entryIdAt(2))
+                assertEquals(0, activity.queueIndex)
+            }
             assertEquals("音源不存在", command("sourceToggle", "missing").getString("error"))
             assertEquals("未知操作", command("unknown", "").getString("error"))
         } finally {

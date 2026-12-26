@@ -35,7 +35,7 @@ import tv.prism.library.MusicPlaylist
 import tv.prism.library.SavedSubject
 import tv.prism.library.Song
 import tv.prism.playback.ActiveQueue
-import tv.prism.playback.PlaybackMode
+import tv.prism.nextPlaybackPosition
 import tv.prism.playback.PlaybackPhase
 import tv.prism.playback.queueRemainingLabel
 import tv.prism.playback.queueTailMs
@@ -267,13 +267,7 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
         if (showQueueDialog) {
             val radarSession = ActiveQueue.personalRadar
             val radarEndless = radarSession?.hasMore == true
-            val following = when {
-                queue.isEmpty() -> null
-                ActiveQueue.radio || playMode == PlaybackMode.SEQUENTIAL -> queue.getOrNull(queueIndex + 1)
-                playMode == PlaybackMode.REPEAT_ONE -> queue.getOrNull(queueIndex)
-                radarEndless && playMode == PlaybackMode.SHUFFLE && order.indexOf(queueIndex) >= order.lastIndex -> null
-                else -> queue[nextIndex(1)]
-            }
+            val following = nextPlaybackPosition(order)
             val tail = remember(queue, order, queueIndex) { queueTailMs(queue, order, order.indexOf(queueIndex)) }
             val remaining by remember(tail) {
                 derivedStateOf {

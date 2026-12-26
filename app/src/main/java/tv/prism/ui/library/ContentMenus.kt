@@ -16,6 +16,7 @@ import tv.prism.ui.widgets.PrismMenuSection
 import tv.prism.ui.widgets.PrismConfirmDialog
 import tv.prism.library.LibraryState
 import tv.prism.playback.ActiveQueue
+import tv.prism.queuePlacementIndex
 
 @Composable
 internal fun MainActivity.TrackActionsMenu(
@@ -46,14 +47,18 @@ internal fun MainActivity.TrackActionsMenu(
     val canEnqueue = if (fromQueue) {
         targetQueueIndex >= 0 && targetQueueIndex != queueIndex
     } else target.list != "player" && song.key != queue.getOrNull(queueIndex)?.key
-    val queueEntryArg = if (fromQueue) target.queueEntryId else null
+    val order = playbackIndices()
+    val placedIndex = if (fromQueue) targetQueueIndex else ActiveQueue.upcomingIndexOf(song.key)
+    val queueEntryArg = placedIndex?.let(ActiveQueue::entryIdAt)
+    val alreadyNext = placedIndex != null && placedIndex == queuePlacementIndex(order, next = true)
+    val atTail = placedIndex != null && placedIndex == queuePlacementIndex(order, next = false)
     PrismActionMenu(song.title, song.artist, song, onDismiss = onDismiss, notice = menuNotice, replacement = picker,
         onBackFromReplacement = { pickingPlaylist = false }, actions = buildList {
             if (homeHero) add(PrismMenuAction("查看播放页", "play", navigates = true) {
                 onDismiss()
                 playerOpen = true
             })
-            if (canEnqueue) add(PrismMenuAction("下一首播放", "queueNext") {
+            if (canEnqueue && !alreadyNext) add(PrismMenuAction("下一首播放", "queueNext") {
                 onDismiss()
                 enqueueSong(song, next = true, targetEntryId = queueEntryArg)
             })
@@ -68,7 +73,7 @@ internal fun MainActivity.TrackActionsMenu(
                 }
             })
             add(PrismMenuAction("添加到歌单", "queueAdd", navigates = true, keepOpen = true) { pickingPlaylist = true })
-            if (canEnqueue) add(PrismMenuAction("添加到播放队列", "queueAdd") {
+            if (canEnqueue && !atTail) add(PrismMenuAction(if (placedIndex == null) "添加到播放队列" else "移到队尾", "queue") {
                 onDismiss()
                 enqueueSong(song, next = false, targetEntryId = queueEntryArg)
             })

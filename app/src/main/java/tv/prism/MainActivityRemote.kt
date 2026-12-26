@@ -615,9 +615,10 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
 
     return {
         synchronized(memoRef) {
+            val order = shuffled ?: queueSnap.indices.toList()
             PhoneRemoteSnapshot(memoRef).apply {
                 playback(
-                    queue = queueSnap, queueIndex = queueIndexSnap, order = shuffled ?: queueSnap.indices.toList(), offset = offsetSnap,
+                    queue = queueSnap, queueIndex = queueIndexSnap, order = order, offset = offsetSnap,
                     stream = stream, playing = playingSnap, position = positionSnap, duration = durationSnap,
                     quality = qualitySnap, streamFormat = streamFormatSnap, mode = modeSnap, radioActive = radioActiveSnap,
                     favorite = favoriteSnap, qualities = qualities, phase = phaseSnap, advancing = advancingSnap,
@@ -669,6 +670,8 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
                     songs = searchSongsSnap, entities = searchEntitiesSnap,
                     currentKey = current?.key, choices = searchChoicesSnap,
                     sources = searchSourcesSnap, error = searchErrorSnap, hot = hotSnap,
+                    queue = queueSnap, order = if (effectivePartyMode) emptyList() else order, queueIndex = queueIndexSnap,
+                    queueEntryIds = queueEntryIdsSnap,
                 )
                 activity(
                     status = statusSnap, page = pageSnap, playerOpen = playerOpenSnap,

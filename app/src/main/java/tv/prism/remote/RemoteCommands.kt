@@ -47,6 +47,7 @@ internal class PhoneRemoteCommands(
         val playQueueItem: (index: Int, key: String) -> Unit,
         val queuePage: (Int) -> Unit,
         val removeQueue: (clientId: String, index: Int, key: String) -> Unit = { _, _, _ -> },
+        val moveQueueEntry: ((index: Int, key: String, entryId: String, next: Boolean) -> Unit)? = null,
         val playQueueEntry: ((index: Int, key: String, entryId: String) -> Unit)? = null,
         val removeQueueEntry: ((clientId: String, index: Int, key: String, entryId: String) -> Unit)? = null,
         val availableQualities: () -> List<String> = { emptyList() },
@@ -62,7 +63,7 @@ internal class PhoneRemoteCommands(
         val more: (clientId: String) -> Unit,
         val type: (String) -> Unit,
         val source: (clientId: String, id: String) -> Unit,
-        val selectWithResult: ((clientId: String, generation: Int, key: String, play: Boolean, next: Boolean, guest: String) -> JSONObject?)? = null,
+        val selectWithResult: ((clientId: String, generation: Int, key: String, play: Boolean, next: Boolean, guest: String, entryId: String?) -> JSONObject?)? = null,
         val submit: ((clientId: String, request: JSONObject) -> Int)? = null,
         val resolveSubject: ((request: JSONObject) -> SavedSubject?)? = null,
     )
@@ -731,6 +732,14 @@ internal class PhoneRemoteCommands(
                     val entryId = payload.optString("entryId")
                     playback.playQueueEntry?.invoke(index, key, entryId) ?: playback.playQueueItem(index, key)
                 }
+                "queueMove" -> {
+                    val payload = JSONObject(value)
+                    val entryId = payload.getString("entryId")
+                    val placement = payload.getString("placement")
+                    require(entryId.isNotBlank() && placement in setOf("next", "last")) { "无效的队列操作" }
+                    playback.moveQueueEntry?.invoke(payload.getInt("index"), payload.getString("key"), entryId, placement == "next")
+                        ?: error("当前不支持移动队列曲目")
+                }
                 "queueRemove" -> {
                     val payload = JSONObject(value)
                     val index = payload.getInt("index")
@@ -776,6 +785,10 @@ internal class PhoneRemoteCommands(
                     val placement = if (play) "next" else payload.getString("placement")
                     require(placement == "next" || placement == "last") { "未知队列操作" }
                     val guest = truncateCodePoints(payload.optString("guest").trim(), 12)
+                    val entryId = if (payload.has("entryId")) payload.getString("entryId") else null
+                    if (entryId != null) {
+                        require(!play && !isPartyMode() && entryId.isNotBlank() && search.selectWithResult != null) { "无效的队列操作" }
+                    }
                     val custom = search.selectWithResult?.invoke(
                         clientId,
                         payload.getInt("generation"),
@@ -783,6 +796,7 @@ internal class PhoneRemoteCommands(
                         play,
                         placement == "next",
                         guest,
+                        entryId,
                     )
                     if (custom != null) return@withContext custom.toString()
                     if (search.selectWithResult == null) {

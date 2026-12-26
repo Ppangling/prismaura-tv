@@ -16,7 +16,6 @@ import tv.prism.library.Song
 import tv.prism.lyrics.LyricCalibration
 import tv.prism.lyrics.LyricPayload
 import tv.prism.playback.ActiveQueue
-import tv.prism.playback.PlaybackMode
 import tv.prism.playback.PlaybackPhase
 import tv.prism.playback.PlayingSource
 import tv.prism.playback.audioMediaItem
@@ -48,16 +47,9 @@ internal fun MainActivity.clearPreload(player: Player? = controller) {
 }
 
 internal fun MainActivity.upcomingAutoSongIndex(): Int? {
-    if (queue.isEmpty() || activeMv != null) return null
-    return when {
-        ActiveQueue.radio -> (queueIndex + 1).takeIf { it in queue.indices }
-        playMode == PlaybackMode.REPEAT_ONE -> null
-        playMode == PlaybackMode.SEQUENTIAL && queueIndex == queue.lastIndex -> null
-        else -> {
-            val target = nextIndex(1)
-            if (target == queueIndex || target !in queue.indices) null else target
-        }
-    }
+    if (activeMv != null) return null
+    val order = playbackIndices()
+    return nextPlaybackPosition(order)?.let { order[it] }
 }
 
 internal fun MainActivity.prefetchArtwork(song: Song, streamSong: Song? = null) {

@@ -1,6 +1,6 @@
 import { send } from "../api/client";
 import type { RemoteSnapshot } from "../api/snapshot";
-import { searchState, sessionState } from "../store/state";
+import { queuePlacements, searchState, sessionState } from "../store/state";
 import { platformIcon, trackCover } from "./artwork";
 import { $, esc, toast } from "./dom";
 
@@ -134,7 +134,7 @@ export function renderSearchResults(s: RemoteSnapshot){
     s.mode === "repeat_one" ? "当前单曲循环，点歌后需切歌才会播放" : "点歌排到队尾，插播排到下一首";
   if (total > visibleCount) message += "（手机显示前 " + visibleCount + (music ? " 首" : " 条") + "）";
   if ($("search-result-status").textContent !== message) $("search-result-status").textContent = message;
-  var signature = JSON.stringify([party, generation, type, songs, entities]);
+  var signature = JSON.stringify([party, generation, type, songs, entities, s.queueIndex, s.nextQueuePosition, s.queueSize]);
   if (signature !== searchState.searchResultsSignature){
     var box = $("search-results"), existing = new Map();
     var oldFocus = document.activeElement, hadFocus = box.contains(oldFocus);
@@ -189,7 +189,9 @@ export function renderSearchResults(s: RemoteSnapshot){
           acts[a].setAttribute("data-result-generation", String(Number(s.searchGeneration || 0)));
         }
       } else {
-        var more = row.lastElementChild;
+        var more = row.lastElementChild as HTMLElement;
+        var placements = queuePlacements(s, song.queuePosition);
+        more.hidden = !!song.current || (!placements.next && !placements.last);
         more.setAttribute("data-song-actions", song.key);
         more.setAttribute("aria-label", song.title + "，更多操作");
       }

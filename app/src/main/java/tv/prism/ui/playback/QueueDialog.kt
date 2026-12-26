@@ -120,7 +120,7 @@ internal fun QueueDialog(
     queue: List<Song>,
     order: List<Int>,
     queueIndex: Int,
-    following: Song?,
+    following: Int?,
     radio: Boolean,
     favorites: List<Song>,
     queuePlaybackFocus: FocusRequester,
@@ -549,22 +549,26 @@ internal fun QueueDialog(
                                     )
                                 val activePartyKey = queueEntryIds.getOrNull(index)
                                 val requester = (activePartyKey?.let { partyRequesters[it] } ?: partyRequesters[item.key]).orEmpty()
-                                val trailingText = when {
-                                    isCurrent && requester.isNotBlank() -> "当前曲目 · $requester"
+                                val marker = when {
                                     isCurrent -> "当前曲目"
-                                    requester.isNotBlank() -> listOf(item.artist, requester).filter { it.isNotBlank() }.joinToString(" · ")
-                                    else -> item.artist
+                                    position == following -> "下一首"
+                                    else -> ""
                                 }
+                                val subtitle = listOf(item.artist, item.sourceLabel, requester)
+                                    .filter { it.isNotBlank() }.joinToString(" · ")
                                 PlaybackDrawerSongRow(
                                     song = item,
                                     current = isCurrent,
-                                    trailingText = trailingText,
+                                    number = position + 1,
+                                    subtitle = subtitle,
+                                    trailingText = item.durationLabel.takeIf { item.durationSeconds > 0 }.orEmpty(),
+                                    marker = marker,
                                     modifier = rowModifier,
                                     favorite = item.key in favoriteKeys,
                                     showMv = item.pluginId in mvCapableIds,
                                     compact = compact,
                                     ultraCompact = ultraCompact,
-                                    trailingAccent = isCurrent,
+                                    trailingAccent = marker.isNotEmpty(),
                                     onLongPress = {
                                         syncCursor(position)
                                         onSongMenu(item, entryId, rowFocus)

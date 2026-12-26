@@ -231,7 +231,7 @@ internal object ActiveQueue {
             anchorIndex != null -> (anchorIndex - removedBeforeAnchor + 1).coerceIn(0, nextEntries.size)
             else -> nextEntries.size
         }
-        nextEntries.add(at, song)
+        nextEntries.add(at, exactIndex?.let { entries[it] } ?: song)
         nextIds.add(at, reusedEntryId ?: newEntryId())
         updateEntries(nextEntries, nextIds)
         index = adjustedCurrent.coerceAtLeast(0)

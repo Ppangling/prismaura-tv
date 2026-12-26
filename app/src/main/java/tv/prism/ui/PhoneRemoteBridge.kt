@@ -10,6 +10,8 @@ import tv.prism.library.LibraryBackup
 import tv.prism.library.SavedSubject
 import tv.prism.library.Song
 import tv.prism.partySearchFor
+import tv.prism.playback.ActiveQueue
+import tv.prism.queuePlacementIndex
 import tv.prism.startPhoneSearch
 import tv.prism.submitPhoneSearch
 import tv.prism.loadMorePhoneSearch
@@ -33,7 +35,7 @@ private fun resolvePhoneQueueIndex(
     staleMessage: String,
 ): Int {
     if (entryId.isNotBlank()) {
-        val liveIndex = tv.prism.playback.ActiveQueue.indexOfEntryId(entryId, key)
+        val liveIndex = ActiveQueue.indexOfEntryId(entryId, key)
         require(liveIndex >= 0) { staleMessage }
         return liveIndex
     }
@@ -97,6 +99,10 @@ internal fun MainActivity.openPhoneRemoteHub(
     }
     fun buildSession(sessionPartyOnly: Boolean): RemoteSessionHandlers {
         val effectivePartyMode = { sessionPartyOnly || partyMode }
+        fun requireMoveAvailable(target: Int, next: Boolean) {
+            require(target != queueIndex) { "不能移动当前曲目" }
+            require(target != queuePlacementIndex(playbackIndices(), next)) { "播放列表已变化，请重新选择歌曲" }
+        }
         fun selectSearchResult(
             clientId: String,
             generation: Int,
@@ -104,6 +110,7 @@ internal fun MainActivity.openPhoneRemoteHub(
             play: Boolean,
             next: Boolean,
             guest: String,
+            entryId: String? = null,
         ): JSONObject? {
             if (effectivePartyMode()) {
                 require(!play) { "聚会点歌模式不能切歌，请点歌或插播下一首" }
@@ -121,7 +128,14 @@ internal fun MainActivity.openPhoneRemoteHub(
             }
             require(searchType == "music" && generation == searchSession.generation) { "搜索结果已更新，请重新选择" }
             val song = results.firstOrNull { it.key == key } ?: error("这首歌已不在搜索结果中，请重新搜索")
-            if (play) playSingle(song) else enqueueSong(song, next)
+            if (play) playSingle(song) else {
+                require(song.key != queue.getOrNull(queueIndex)?.key) { "这首歌已是当前曲目" }
+                val target = ActiveQueue.upcomingIndexOf(key)
+                require(entryId == null || entryId == target?.let(ActiveQueue::entryIdAt)) { "播放列表已变化，请重新选择歌曲" }
+                if (target != null) requireMoveAvailable(target, next)
+                enqueueSong(song, next, entryId)
+                return JSONObject().put("ok", true).put("alreadyQueued", target != null)
+            }
             return null
         }
         val commands = PhoneRemoteCommands(
@@ -150,7 +164,7 @@ internal fun MainActivity.openPhoneRemoteHub(
                     val currentMv = activeMv != null
                     if (mvActive != currentMv) error("播放内容已切换，请重试")
                     val song = queue.getOrNull(queueIndex) ?: error("还没有正在播放的歌曲")
-                    val currentEntryId = tv.prism.playback.ActiveQueue.entryIdAt(queueIndex).orEmpty()
+                    val currentEntryId = ActiveQueue.entryIdAt(queueIndex).orEmpty()
                     if ((key.isNotBlank() && song.key != key) ||
                         (entryId.isNotBlank() && currentEntryId.isNotBlank() && currentEntryId != entryId)
                     ) {
@@ -181,7 +195,7 @@ internal fun MainActivity.openPhoneRemoteHub(
                         active.seekTo(target.coerceIn(0L, total))
                     } else {
                         val song = queue.getOrNull(queueIndex) ?: error("还没有正在播放的歌曲")
-                        val currentEntryId = tv.prism.playback.ActiveQueue.entryIdAt(queueIndex).orEmpty()
+                        val currentEntryId = ActiveQueue.entryIdAt(queueIndex).orEmpty()
                         if ((key.isNotBlank() && song.key != key) ||
                             (entryId.isNotBlank() && currentEntryId.isNotBlank() && currentEntryId != entryId)
                         ) {
@@ -199,6 +213,11 @@ internal fun MainActivity.openPhoneRemoteHub(
                     val targetIndex = resolvePhoneQueueIndex(queue, index, key, entryId, "播放列表已变化，请重新选择歌曲")
                     playAt(targetIndex, openPlayer = false)
                 },
+                moveQueueEntry = { index, key, entryId, next ->
+                    val target = resolvePhoneQueueIndex(queue, index, key, entryId, "播放列表已变化，请重新选择歌曲")
+                    requireMoveAvailable(target, next)
+                    enqueueSong(queue[target], next, entryId)
+                },
                 queuePage = { offset ->
                     require(offset == -1 || offset in queue.indices) { "播放列表已变化，请重新定位" }
                     setPhoneQueueOffset("", offset)
@@ -211,7 +230,7 @@ internal fun MainActivity.openPhoneRemoteHub(
                     val targetIndex = resolvePhoneQueueIndex(queue, index, key, "", "播放列表已变化，请重新查看")
                     if (effectivePartyMode()) {
                         require(targetIndex != queueIndex) { "正在播放的歌曲不能移除" }
-                        val entryKey = tv.prism.playback.ActiveQueue.entryIdAt(targetIndex) ?: key
+                        val entryKey = ActiveQueue.entryIdAt(targetIndex) ?: key
                         require(clientId.isNotBlank() && partyRequesterClients[entryKey] == clientId) { "只能移除自己点的歌曲" }
                     }
                     removeQueueItem(targetIndex)
@@ -220,7 +239,7 @@ internal fun MainActivity.openPhoneRemoteHub(
                     val targetIndex = resolvePhoneQueueIndex(queue, index, key, entryId, "播放列表已变化，请重新查看")
                     if (effectivePartyMode()) {
                         require(targetIndex != queueIndex) { "正在播放的歌曲不能移除" }
-                        val entryKey = tv.prism.playback.ActiveQueue.entryIdAt(targetIndex) ?: key
+                        val entryKey = ActiveQueue.entryIdAt(targetIndex) ?: key
                         require(clientId.isNotBlank() && partyRequesterClients[entryKey] == clientId) { "只能移除自己点的歌曲" }
                     }
                     removeQueueItem(targetIndex)
@@ -270,9 +289,7 @@ internal fun MainActivity.openPhoneRemoteHub(
                 select = { clientId, generation, key, play, next, guest ->
                     selectSearchResult(clientId, generation, key, play, next, guest)
                 },
-                selectWithResult = { clientId, generation, key, play, next, guest ->
-                    selectSearchResult(clientId, generation, key, play, next, guest)
-                },
+                selectWithResult = ::selectSearchResult,
                 more = { clientId -> loadMorePhoneSearch(clientId, effectivePartyMode()) },
                 type = ::changePhoneSearchType,
                 source = { clientId, id -> if (effectivePartyMode()) changePartySearchSource(clientId, id) else changePhoneSearchSource(id) },

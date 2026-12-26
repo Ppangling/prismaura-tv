@@ -43,7 +43,12 @@
 .party-q-del:active{transform:scale(.95)}
 .party-page{display:block;margin:0 auto;min-height:44px;background:none;border:0;color:var(--accent)}
 .party-q-del[aria-disabled=true]{opacity:.45;pointer-events:none}
-.queue-row{display:flex;align-items:center;gap:6px}
+.queue-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.queue-actions{display:flex;order:2;flex:0 0 100%;justify-content:flex-end;gap:5px;padding-bottom:4px}
+.queue-actions button{min-height:44px;padding:0 10px;background:var(--raised);border-radius:10px;font-size:13px}
+.queue-meta{display:flex;flex-direction:column;align-items:flex-end;flex:none;font-size:12px;font-variant-numeric:tabular-nums;color:var(--muted)}
+.queue-status{color:var(--accent);white-space:nowrap}
+#queue-locate{width:auto;min-height:44px;padding:0 10px;border-radius:12px;color:var(--accent);font-size:13px;white-space:nowrap}
 .queue-row > .sheet-option{flex:1;min-width:0}
 .queue-row .queue-item{justify-content:flex-start;gap:11px;padding:9px 0;border:0;min-height:59px}
 .queue-item .result-cover,.party-q-row .result-cover,.feed-track .result-cover{width:40px;height:40px}
@@ -51,7 +56,7 @@
 .queue-lead{width:24px;flex:none;text-align:center;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums;display:inline-flex;align-items:center;justify-content:center}
 .queue-copy{flex:1;min-width:0;display:flex;flex-direction:column}
 .queue-copy b{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.queue-row:has(.queue-more[aria-expanded="true"]) .queue-copy b{white-space:normal;overflow-wrap:anywhere}
+.queue-row:has(.queue-more[aria-expanded="true"]) .queue-copy b,.queue-row:has(.queue-more[aria-expanded="true"]) .queue-copy small{white-space:normal;overflow-wrap:anywhere}
 .queue-copy small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .queue-item.on .queue-copy small{color:var(--accent);opacity:.88}
 .queue-more{order:1;display:grid;place-items:center;flex:none;min-height:44px;min-width:44px;border:0;background:none;color:var(--muted);font-size:22px}
@@ -60,7 +65,8 @@
 .queue-more[aria-expanded="true"]{color:var(--accent)}
 .queue-del{flex:none;min-height:44px;min-width:44px;border:0;background:none;color:var(--bad);font-size:13px}
 .queue-row .queue-item.on{background:none;border:none}
-.queue-row .queue-lead,.party-q-num{font:italic 16px Georgia,serif}
+.queue-row .queue-lead{width:4ch;white-space:nowrap;font:normal 14px system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.party-q-num{font:italic 16px Georgia,serif}
 .queue-del:active{transform:scale(.95)}
 .queue-del:disabled{opacity:.45;pointer-events:none}
 .tab{display:flex;flex-direction:column;align-items:center;gap:4px;min-height:50px;padding:7px 0 6px;
@@ -86,7 +92,9 @@ body[data-kbd="true"] .tab:focus-visible{outline:2px solid var(--accent);outline
   transform:translateY(24px);transition:transform .18s;box-shadow:0 -8px 44px #0002}
 .sheet.on .sheet-card{transform:none}
 .sheet-head{display:flex;align-items:center;gap:12px;padding:0 2px 10px 8px;flex:none;border-bottom:1px solid var(--line)}
-.sheet-head h3{flex:1;min-width:0;font-size:19px;max-height:3.9em;overflow:auto}
+.sheet-heading{flex:1;min-width:0}
+#queue-range{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.sheet-head h3{font-size:19px;max-height:3.9em;overflow:auto}
 .sheet-head button{background:var(--raised);width:40px;min-height:40px}
 #device-pages,#playback-actions,#cloud-sources,#sheet-body{overflow:auto;min-height:0;overscroll-behavior:contain;padding:10px 4px 4px;scroll-padding-block:10px}
 #device-pages{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}

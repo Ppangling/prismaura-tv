@@ -367,6 +367,8 @@ internal fun PlaybackDrawerSongRow(
     trailingText: String,
     modifier: Modifier = Modifier,
     subtitle: String = "",
+    number: Int? = null,
+    marker: String = "",
     showPlatform: Boolean = false,
     favorite: Boolean = false,
     showMv: Boolean = false,
@@ -419,6 +421,12 @@ internal fun PlaybackDrawerSongRow(
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (number != null) {
+            Text(
+                number.toString(), fontSize = 11.sp, color = if (current) c.accent else c.muted,
+                maxLines = 1, modifier = Modifier.widthIn(min = 25.dp).padding(end = 5.dp),
+            )
+        }
         CoverArt(
             song,
             Modifier
@@ -486,13 +494,14 @@ internal fun PlaybackDrawerSongRow(
             modifier = Modifier.padding(end = 6.dp),
             contentDescription = "已收藏",
         )
-        if (trailingText.isNotBlank()) {
+        if (marker.isNotBlank() || trailingText.isNotBlank()) {
             Text(
-                trailingText,
+                listOf(marker, trailingText).filter { it.isNotBlank() }.joinToString("\n"),
                 color = if (trailingAccent) c.accent else c.muted,
                 fontSize = 12.sp,
                 fontWeight = if (trailingAccent) FontWeight.Medium else FontWeight.Normal,
-                maxLines = 1,
+                maxLines = if (marker.isEmpty()) 1 else 2,
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = metaMaxWidth),
             )

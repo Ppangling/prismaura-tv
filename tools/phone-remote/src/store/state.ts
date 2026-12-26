@@ -91,7 +91,7 @@ export var searchState = {
   filtersSignature: "",
   searchResultsSignature: "",
   partyGuestName: "",
-  searchActionTarget: null as { key: string; generation: number } | null
+  searchActionTarget: null as { key: string; generation: number; entryId?: string } | null
 };
 
 export var preferencesState = {
@@ -111,6 +111,7 @@ export var sheetsState = {
   sheetSourcesSignature: "",
   draftSources: [] as string[],
   sheetQueueSignature: "",
+  sheetSongActions: "",
   sheetReturnFocus: null as FocusTarget | null,
   sheetPreferenceKey: null as ChoicePreferenceKey | null,
   sheetPreferenceSignature: "",
@@ -191,6 +192,14 @@ export function hostName(s?: RemoteSnapshot){
 }
 export function clock(ms){ ms = Math.max(0, Number(ms) || 0); var s = Math.floor(ms / 1000); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
 export function qualityName(id){ return qualityLabels[id] || id; }
+export function queuePlacements(s: RemoteSnapshot, position?: number){
+  // queueIndex is one-based, so it also names the zero-based slot after the current track.
+  return {
+    next: position == null || position !== (s.nextQueuePosition ?? s.queueIndex),
+    last: position !== s.queueSize - 1
+  };
+}
+
 export function isPlaybackLoading(s?: RemoteSnapshot | null): boolean {
   if (!s) return false;
   if (s.loading) return true;

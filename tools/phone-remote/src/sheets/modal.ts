@@ -1,6 +1,6 @@
 import { dismissFeedback, poll, send, submitAction } from "../api/client";
 import type { ChoicePreferenceKey, RemoteSnapshot } from "../api/snapshot";
-import { cloudState, hostName, isPlaybackLoading, modeShort, navigationState, preferencesState, qualityName, searchState, sessionState, sheetsState, sourcesState } from "../store/state";
+import { cloudState, hostName, isPlaybackLoading, modeShort, navigationState, preferencesState, qualityName, queuePlacements, searchState, sessionState, sheetsState, sourcesState } from "../store/state";
 import { $, esc, tick, toast, type FocusTarget } from "../views/dom";
 import { platformIcon, trackCover } from "../views/artwork";
 import { importCapableSources, preferenceValue, render } from "../views/player";
@@ -312,6 +312,8 @@ export function openSheet(title: string, html: string, kind: string){
   sheetsState.sheetKind = kind || "";
   $("sheet-title").textContent = title;
   $("source-scope-actions").hidden = kind !== "sources";
+  if (kind !== "queue") $("queue-locate").hidden = true;
+  $("queue-range").hidden = kind !== "queue" || !sessionState.snapshot?.queueSongs?.length;
   var fixed = kind === "device-pages" || kind === "playback-actions" || kind === "cloud-sources";
   $("cloud-sources").hidden = kind !== "cloud-sources";
   $("device-pages").hidden = kind !== "device-pages";
@@ -394,7 +396,7 @@ export function showMode(){
   }).join(""), "mode");
 }
 function queueSignatureOf(s: RemoteSnapshot){
-  return s ? JSON.stringify([s.queueIndex, s.queueSize || 0, s.queueSongs, !!s.personalRadarActive, s.personalRadarSource || "", !!s.personalRadarLoading, !!s.radioActive]) : "";
+  return s ? JSON.stringify([s.queueIndex, s.nextQueuePosition, s.queueSize || 0, s.queueSongs, !!s.personalRadarActive, s.personalRadarSource || "", !!s.personalRadarLoading, !!s.radioActive]) : "";
 }
 function syncQueuePlayingInPlace(s: RemoteSnapshot){
   var body = $("sheet-body");
@@ -405,13 +407,8 @@ function syncQueuePlayingInPlace(s: RemoteSnapshot){
     remaining.hidden = !s.queueRemaining;
     if (remaining.textContent !== (s.queueRemaining || "")) remaining.textContent = s.queueRemaining || "";
   }
-  var eq = body.querySelector(".queue-row.current .eq");
-  if (eq) eq.classList.toggle("on", isPlaying);
-  var sub = body.querySelector(".queue-row.current .queue-copy small");
-  if (sub && sub.textContent){
-    var nextLabel = isPlaying ? "正在播放" : "当前曲目";
-    sub.textContent = sub.textContent.replace(/ · (?:正在播放|当前曲目)$/, " · " + nextLabel);
-  }
+  var label = body.querySelector(".queue-row.current .queue-status");
+  if (label) label.textContent = isPlaying ? "正在播放" : "当前曲目";
 }
 var pendingQueueCenter = false;
 var pendingQueueScrollFromStart: number | null = null;
@@ -423,6 +420,17 @@ export function requestQueueCenter(){
 export function requestQueueScrollTop(){
   pendingQueueCenter = false;
   pendingQueueScrollFromStart = lastRenderedQueueStart == null ? -1 : lastRenderedQueueStart;
+}
+export function updateQueueLocator(){
+  if (!sheetsState.sheetOpen || sheetsState.sheetKind !== "queue") return;
+  var body = $("sheet-body"), button = $("queue-locate");
+  var current = body.querySelector(".queue-row.current");
+  if (!current){
+    button.hidden = !body.querySelector(".queue-row");
+    return;
+  }
+  var rect = current.getBoundingClientRect(), viewport = body.getBoundingClientRect();
+  button.hidden = rect.bottom > viewport.top && rect.top < viewport.bottom;
 }
 function centerCurrentQueueRow(){
   var sb = $("sheet-body");
@@ -481,7 +489,7 @@ export function showQueue(scrollToCurrent?: boolean){
     }
   }
   sheetsState.sheetQueueSignature = queueSignatureOf(sessionState.snapshot);
-  if (!songs.length){ lastRenderedQueueStart = null; openSheet("播放列表", '<p class="sheet-empty">当前没有播放列表</p>', "queue"); return; }
+  if (!songs.length){ $("queue-locate").hidden = true; lastRenderedQueueStart = null; openSheet("播放列表", '<p class="sheet-empty">当前没有播放列表</p>', "queue"); return; }
   lastRenderedQueueStart = start;
   var last = songs[songs.length - 1], end = Number(last.position == null ? last.index : last.position) + 1;
   var radarActive = !!(sessionState.snapshot && sessionState.snapshot.personalRadarActive);
@@ -500,19 +508,23 @@ export function showQueue(scrollToCurrent?: boolean){
     var index = Number(song.index) || 0;
     var position = song.position == null ? index : Number(song.position);
     var active = position === current;
-    var leadHtml = active
-      ? '<span class="queue-lead playing" aria-hidden="true"><span class="eq' + (isPlaying ? ' on' : '') + '"><i></i><i></i><i></i></span></span>'
-      : '<span class="queue-lead" aria-hidden="true">' + String(position + 1).padStart(2, '0') + '</span>';
-    var artistLine = esc(song.artist || "未知歌手") + (active ? (' · ' + (isPlaying ? '正在播放' : '当前曲目')) : '');
+    var leadHtml = '<span class="queue-lead">' + String(position + 1).padStart(2, '0') + '</span>';
+    var artistLine = esc([song.artist || "未知歌手", song.source, song.guest].filter(Boolean).join(" · "));
+    var status = active ? (isPlaying ? "正在播放" : "当前曲目") : position === sessionState.snapshot.nextQueuePosition ? "下一首" : "";
+    var meta = (status ? '<span class="queue-status">' + status + '</span>' : '') + esc(song.duration || "");
+    var move = !active && song.entryId && !sessionState.snapshot.partyMode
+      ? placementButtons(position, true) : "";
     return '<div class="queue-row' + (active ? ' current' : '') + '">'
       + '<button class="sheet-option queue-item' + (active ? ' on' : '') + '" data-queue="' + index + '" data-queue-key="' + esc(song.key || "") + '" data-queue-entry="' + esc(song.entryId || "") + '">'
       + leadHtml + trackCover(song)
       + '<span class="queue-copy"><b>' + esc(song.title || "未知歌曲") + '</b><small>' + artistLine + '</small></span>'
+      + (meta ? '<span class="queue-meta">' + meta + '</span>' : '')
       + '</button>'
       + '<button type="button" class="queue-more" aria-expanded="false" data-queue-key="' + esc(song.key || "") + '" data-queue-entry="' + esc(song.entryId || "") + '" aria-label="' + esc(song.title || "歌曲") + '，更多操作">'
       + '<span aria-hidden="true">⋯</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>'
-      + '<button type="button" class="queue-del" hidden data-queue-remove="' + index + '" data-queue-key="' + esc(song.key || "") + '" data-queue-entry="' + esc(song.entryId || "") + '" data-queue-title="' + esc(song.title || "歌曲") + '" aria-label="移出' + esc(song.title || "歌曲") + '">移出</button>'
-      + '</div>';
+      + '<div class="queue-actions" hidden>' + move
+      + '<button type="button" class="queue-del" data-queue-remove="' + index + '" data-queue-key="' + esc(song.key || "") + '" data-queue-entry="' + esc(song.entryId || "") + '" data-queue-title="' + esc(song.title || "歌曲") + '" aria-label="移出' + esc(song.title || "歌曲") + '">移出</button>'
+      + '</div></div>';
   }).join("");
   if (radarActive){
     var radarSource = sessionState.snapshot.personalRadarSource ? (" · " + esc(sessionState.snapshot.personalRadarSource)) : "";
@@ -521,14 +533,17 @@ export function showQueue(scrollToCurrent?: boolean){
   } else if (radioActive){
     html += '<p class="queue-endless-foot">临近队尾自动续曲</p>';
   }
-  html += '<div class="group-actions">'
-    + (start > 0 ? '<button data-queue-page="' + Math.max(0, start - 200) + '">上一页</button>' : '')
-    + '<button data-queue-page="-1">定位当前</button>'
-    + (end < sessionState.snapshot.queueSize ? '<button data-queue-page="' + end + '">下一页</button>' : '') + '</div>';
-  openSheet('播放列表 · ' + (start + 1) + '–' + end + ' / ' + sessionState.snapshot.queueSize, html, "queue");
+  if (start > 0 || end < sessionState.snapshot.queueSize) {
+    html += '<div class="group-actions">'
+      + (start > 0 ? '<button data-queue-page="' + Math.max(0, start - 200) + '">上一页</button>' : '')
+      + (end < sessionState.snapshot.queueSize ? '<button data-queue-page="' + end + '">下一页</button>' : '') + '</div>';
+  }
+  $("queue-range").textContent = (start + 1) + '–' + end + ' / ' + sessionState.snapshot.queueSize;
+  openSheet("播放列表", html, "queue");
   requestAnimationFrame(function(){
     var sb = $("sheet-body");
-    if (!sb) return;
+    if (!sb || sheetsState.sheetKind !== "queue") return;
+    requestAnimationFrame(updateQueueLocator);
     if (shouldCenterCurrent){
       var active = sb.querySelector<HTMLElement>(".on");
       if (active){
@@ -571,13 +586,24 @@ export function showQueue(scrollToCurrent?: boolean){
     }
   });
 }
+function placementButtons(position: number | undefined, inQueue: boolean){
+  var placements = queuePlacements(sessionState.snapshot, position);
+  var attr = inQueue ? "data-queue-move" : 'class="sheet-option" data-song-action';
+  var html = "";
+  if (placements.next) html += '<button type="button" ' + attr + '="next">下一首播放</button>';
+  if (placements.last) html += '<button type="button" ' + attr + '="last">' + (position == null ? "添加到播放队列" : "移到队尾") + '</button>';
+  return html;
+}
+
 export function showSongActions(key: string){
-  var song = ((sessionState.snapshot && sessionState.snapshot.searchResults) || []).filter(function(item){ return item.key === key; })[0];
-  if (!song) return;
-  searchState.searchActionTarget = {key:key, generation:sessionState.snapshot.searchGeneration};
+  var song = sessionState.snapshot?.searchResults.find(item => item.key === key);
+  if (!song || song.current) return;
+  var actions = placementButtons(song.queuePosition, false);
+  if (!actions) return;
+  sheetsState.sheetSongActions = actions;
+  searchState.searchActionTarget = {key:key, generation:sessionState.snapshot.searchGeneration, entryId:song.queueEntryId};
   openSheet(song.title, '<p class="sheet-empty">' + esc([song.artist,song.album,song.source].filter(Boolean).join(' · ')) + '</p>'
-    + '<button class="sheet-option" data-song-action="next">下一首播放</button>'
-    + '<button class="sheet-option" data-song-action="last">添加到播放队列</button>', "songActions");
+    + actions, "songActions");
 }
 export function searchSources(){
   return (sessionState.snapshot?.sources || []).filter(item => item.enabled && item.supportsSearch !== false);
@@ -608,6 +634,18 @@ export function showSources(){
   toggleDraftSource();
 }
 export function syncSheet(){
+  if (sheetsState.sheetOpen && sheetsState.sheetKind === "songActions" && searchState.searchActionTarget){
+    var target = searchState.searchActionTarget;
+    var snapshot = sessionState.snapshot;
+    var song = snapshot.searchResults.find(item => item.key === target.key);
+    var actions = song && placementButtons(song.queuePosition, false);
+    if (snapshot.searchGeneration !== target.generation || !song || song.current || song.queueEntryId !== target.entryId || !actions){
+      closeSheet();
+      toast("歌曲状态已变化，请重新选择");
+      return;
+    }
+    if (actions !== sheetsState.sheetSongActions) showSongActions(target.key);
+  }
   if (sheetsState.sheetOpen && sheetsState.sheetKind === "accountFeed" && cloudState.accountFeed){
     var src = ((sessionState.snapshot && sessionState.snapshot.sources) || []).filter(function(item){ return item.id === cloudState.accountFeed.pluginId; })[0];
     var supported = src && src.enabled && (
