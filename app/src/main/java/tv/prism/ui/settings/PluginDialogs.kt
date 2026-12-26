@@ -346,7 +346,9 @@ internal fun PluginManualConfigDialog(
             ) {
                 entries.forEachIndexed { position, (field, key) ->
                     val title = field.optString("title").ifBlank { field.optString("name").ifBlank { key } }
-                    val secret = isCredentialKey(key)
+                    /* 凭据字段也明文显示：值本来就明文存在 plugins.json 里，遮罩只是防肩窥，
+                       却让人没法核对长 Cookie 是否粘全（尾部空格、截断都看不出来）。 */
+                    val secret = false
                     val filled = values[key].orEmpty().isNotBlank()
                     Column(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
