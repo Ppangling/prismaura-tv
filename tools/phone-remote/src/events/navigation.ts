@@ -80,8 +80,13 @@ export function bindNavigationEvents() {
       else requestAnimationFrame(function(){ restoreMainScroll(popScroll); });
       return;
     }
+    var confirmation = $("confirm-action") as HTMLDialogElement;
+    var confirming = confirmation.open;
+    if (confirming) confirmation.close("cancel");
     if (navigationState.overlayHistoryId === null || (history.state && history.state.prismOverlay === navigationState.overlayHistoryId)) return;
     navigationState.overlayHistoryId = null;
+    // 这次返回只取消确认框，补回底层抽屉的历史记录。
+    if (confirming){ openOverlayHistory(); return; }
     if (!$("plugin-replacement").hidden){
       if (sessionState.snapshot && sessionState.snapshot.importBusy){ openOverlayHistory(); return; }
       if (sessionState.snapshot && sessionState.snapshot.pluginReplacement) send("importCancel", sessionState.snapshot.pluginReplacement.id).then(function(result){

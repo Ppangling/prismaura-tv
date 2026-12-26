@@ -28,10 +28,10 @@ export function bindControlsEvents() {
     var key = del.getAttribute("data-party-remove-key") || "";
     var entryId = del.getAttribute("data-party-remove-entry") || "";
     var title = del.getAttribute("data-party-remove-title") || "歌曲";
-    confirmAction("撤回点歌", "确定移除「" + title + "」？", function(){
+    confirmAction("撤回点歌", "确定撤回「" + title + "」？", function(){
       del.setAttribute("aria-disabled", "true");
       send("queueRemove", JSON.stringify({index: index, key: key, entryId: entryId}), function(){
-        toast("已从歌单移除：" + title);
+        toast("已撤回点歌：" + title);
       }).then(function(res){
         if ((!res || !res.ok) && del.isConnected) del.removeAttribute("aria-disabled");
       });

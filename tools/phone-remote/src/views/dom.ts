@@ -85,8 +85,14 @@ export var tick = '<svg class="tick" viewBox="0 0 24 24"><path d="M5 13l4 4 10-1
 export function esc(value){ return String(value == null ? "" : value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
 
 var toastTimer = 0;
-export function toast(text: string){ var t = $("toast"); t.textContent = text; t.classList.add("on"); clearTimeout(toastTimer);
-  toastTimer = setTimeout(function(){ t.classList.remove("on"); }, 1800); }
+export function toast(text: string){
+  var t = $("toast"), mini = $("mini");
+  t.style.bottom = mini.offsetHeight ? (window.innerHeight - mini.getBoundingClientRect().top + 10) + "px" : "";
+  t.textContent = text;
+  t.classList.add("on");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function(){ t.classList.remove("on"); }, 1800);
+}
 export function chip(group, value){
   var nodes = document.querySelectorAll('[data-group="' + group + '"] button');
   for (var i = 0; i < nodes.length; i++){
@@ -109,10 +115,7 @@ export function confirmAction(action: string, message: string, proceed: () => vo
   $("confirm-accept").textContent = action;
   dialog.returnValue = "";
   dialog.onkeydown = function(event){ event.stopPropagation(); };
-  function cancel(){ if (dialog.open) dialog.close("cancel"); }
-  window.addEventListener("popstate", cancel);
   dialog.onclose = function(){
-    window.removeEventListener("popstate", cancel);
     dialog.onclose = null;
     if (dialog.returnValue === "accept") proceed();
   };

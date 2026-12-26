@@ -1,9 +1,9 @@
 /* The remote is a phone-shaped column: on a wide screen it stays a centred device, not a stretched form. */
 .shell{max-width:480px;margin:0 auto;height:100vh;height:100dvh;display:flex;flex-direction:column;
-  background:var(--bg);padding-inline:env(safe-area-inset-left) env(safe-area-inset-right)}
+  background:var(--bg);padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
 .main{flex:1;min-height:0;overflow:auto;overscroll-behavior-y:contain;scrollbar-width:none}
 .main::-webkit-scrollbar{display:none}
-.panel{display:flex;flex-direction:column;gap:16px;padding:calc(18px + env(safe-area-inset-top)) var(--gutter) 24px}
+.panel{display:flex;flex-direction:column;gap:16px;padding:18px var(--gutter) 24px}
 .panel:not([hidden]){animation:panelIn .14s ease-out}
 .card{display:flex;flex-direction:column;gap:10px;min-width:0}
 .page-heading,.top,.text-action{display:flex;align-items:center;gap:10px}
@@ -20,7 +20,7 @@ h1{flex:none}
 #device svg{width:17px;height:17px;flex:none}
 #device .chevron{width:14px}
 #where{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#connection-help,.status{flex:none;max-height:22%;overflow:auto;margin:0;padding:calc(9px + env(safe-area-inset-top)) var(--gutter) 9px;font-size:12px;line-height:1.5;background:var(--surface);
+#connection-help,.status{flex:none;max-height:22%;overflow:auto;margin:0;padding:9px var(--gutter);font-size:12px;line-height:1.5;background:var(--surface);
   border-bottom:1px solid var(--line);color:var(--fg);word-break:break-word}
 
 .card-head{display:flex;align-items:center;gap:8px}
@@ -34,7 +34,7 @@ h1{flex:none}
   font:inherit;color:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent;text-align:left}
 .fold .chev{width:12px;height:12px;transition:transform .16s ease}
 .fold[aria-expanded="true"] .chev{transform:rotate(90deg)}
-#panel-play{padding-top:calc(6px + env(safe-area-inset-top));gap:10px}
+#panel-play{padding-top:6px;gap:10px}
 .hero{display:flex;flex-direction:column;align-items:center;gap:24px}
 .hero .now-cover,.idle .hero{width:min(92%,350px);width:min(92%,clamp(158px,100dvh - 524px,350px));aspect-ratio:1;
   position:relative;border-radius:20px;box-shadow:0 14px 30px #0002,inset 0 0 0 1px #ffffff0a}
@@ -112,7 +112,7 @@ body[data-party="true"] .bar{height:16px}
 .bar .fill{position:absolute;left:0;height:4px;border-radius:4px;background:var(--accent);width:0}
 .bar .knob{position:absolute;width:13px;height:13px;border-radius:50%;background:var(--accent);left:0;
   transform:translateX(-50%)}
-.bar:focus-visible .knob{box-shadow:0 0 0 5px var(--accent-border)}
+body[data-kbd="true"] .bar:focus-visible .knob{box-shadow:0 0 0 5px var(--accent-border)}
 .bar[aria-disabled="true"]{cursor:default;opacity:.55}
 body[data-party="true"] .bar[aria-disabled="true"]{opacity:.9}
 body[data-party="true"] .bar .knob{display:none}
