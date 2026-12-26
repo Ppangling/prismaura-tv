@@ -383,7 +383,9 @@ internal fun MainActivity.openPhoneRemoteHub(
             exportBackup = commands::exportBackup,
             importMusicFree = { _, raw -> commands.importMusicFreeBackup(raw) },
             restoreBackup = { _, raw -> commands.restoreNativeBackup(raw) },
-            diagnostics = { buildDiagnosticsReportMarkdown() },
+            diagnostics = {
+                if (developerMode) buildDiagnosticsReportMarkdown().takeIf { developerMode } else null
+            },
             isPartyMode = effectivePartyMode,
         )
     }

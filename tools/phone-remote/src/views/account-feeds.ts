@@ -53,7 +53,11 @@ export function postFeedAction(type, payload, timeoutMs){
   }
   var body = JSON.stringify({type:type, value:JSON.stringify(payload), cid:partyClientId});
   return fetchJson("/action", {method:"POST", headers:{"Content-Type":"application/json"}, body:body}, timeoutMs || 35000)
-    .catch(function(){ online(false); return {ok:false, message:hostName(sessionState.snapshot) + "未响应，请确认仍在同一网络后重试。"}; });
+    .catch(function(err){
+      var expired = !!(err && err.expired);
+      online(false, expired);
+      return {ok:false, message:expired ? "连接已失效，请重新扫码" : hostName(sessionState.snapshot) + "未响应，请确认仍在同一网络后重试。"};
+    });
 }
 function feedTrackRowsMarkup(items){
   return '<div class="feed-list">' + items.map(function(song, idx){

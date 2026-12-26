@@ -754,7 +754,9 @@ internal class PhoneRemoteCommands(
                 "miniLyrics" -> app.toggleMiniLyrics()
                 "preference" -> {
                     val payload = JSONObject(value)
-                    app.preference(payload.getString("key"), payload.getString("value"))
+                    val key = payload.getString("key")
+                    require(key != "developerMode") { "请在主机上切换开发者模式" }
+                    app.preference(key, payload.getString("value"))
                 }
                 "homeShelf" -> {
                     val payload = JSONObject(value)

@@ -95,7 +95,14 @@ export function bindBackupDiagnosticsEvents() {
         setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 4000);
         toast(includeCredentials ? "含敏感凭据的备份已生成，请妥善保管" : "备份已生成（已默认脱敏敏感凭据）");
       })
-      .catch(function(err){ online(false, !!(err && err.expired)); toast("备份导出失败，请检查连接后重试"); })
+      .catch(function(err){
+        if (err.expired){
+          online(false, true);
+          toast("连接已失效，请重新扫码");
+        } else if (err.name === "AbortError") toast("备份导出超时，请重试");
+        else if (err.message === "incomplete") toast("备份文件不完整，请重新导出");
+        else toast("备份导出失败，请检查连接后重试");
+      })
       .then(function(){
         clearTimeout(timer);
         backupState.backupExporting = false;
@@ -251,7 +258,12 @@ export function bindBackupDiagnosticsEvents() {
         if (r.status === 401 || r.status === 403){
           return r.text().then(function(txt){
             var msg = "会话已失效或当前模式不支持导出";
-            try { var parsed = JSON.parse(txt); if (parsed && parsed.error) msg = parsed.error; } catch (e) {}
+            var parsed;
+            try { parsed = JSON.parse(txt); } catch (e) {}
+            if (r.status === 401 || (parsed && parsed.code === "SESSION_EXPIRED")){
+              online(false, true);
+              msg = "连接已失效，请重新扫码";
+            } else if (parsed && parsed.error) msg = parsed.error;
             throw new Error(msg);
           });
         }

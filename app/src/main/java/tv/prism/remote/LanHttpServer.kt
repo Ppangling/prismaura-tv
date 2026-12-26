@@ -52,7 +52,7 @@ class PhoneInput(
     private val importMusicFree: (suspend (clientId: String, String) -> PhoneHttpResponse)? = null,
     private val exportBackup: (suspend (String) -> LibraryDocument)? = null,
     private val restoreBackup: (suspend (clientId: String, Reader) -> PhoneHttpResponse)? = null,
-    private val diagnostics: (suspend () -> String)? = null,
+    private val diagnostics: (suspend () -> String?)? = null,
     private val isPartyMode: () -> Boolean = { false },
     private val allowLoopbackFallback: Boolean = false,
     private val submit: (Map<String, String>) -> Unit = {},
@@ -295,37 +295,21 @@ class PhoneInput(
                     reply(client, 200, "application/json; charset=utf-8", json)
                 }
                 request[0] == "GET" && isDiagnostics -> {
-                    if (isPartyMode()) {
-                        reply(
-                            client,
-                            403,
-                            "application/json; charset=utf-8",
-                            JSONObject()
-                                .put("ok", false)
-                                .put("error", "聚会点歌模式已开启，不支持导出诊断报告")
-                                .toString(),
-                        )
-                    } else {
-                        val provider = diagnostics
-                        if (provider == null) {
-                            reply(
-                                client,
-                                403,
-                                "application/json; charset=utf-8",
-                                JSONObject().put("ok", false).put("error", "诊断报告不可用").toString(),
-                            )
-                        } else {
-                            onClientActivity?.let { cb -> main.post { cb(clientId, "diagnostics") } }
-                            val report = runBlocking {
-                                withTimeout(15_000) {
-                                    withContext(Dispatchers.Main) {
-                                        check(!this@PhoneInput.socket.isClosed) { "会话已结束" }
-                                        provider()
-                                    }
-                                }
+                    val report = runBlocking {
+                        withTimeout(15_000) {
+                            withContext(Dispatchers.Main) {
+                                if (revoked.get() || isPartyMode()) return@withContext null
+                                diagnostics?.invoke()?.takeUnless { revoked.get() || isPartyMode() }
                             }
-                            reply(client, 200, "text/markdown; charset=utf-8", report)
                         }
+                    }
+                    if (report == null) {
+                        reply(client, 403, "application/json; charset=utf-8",
+                            JSONObject().put("ok", false).put("code", "DIAGNOSTICS_UNAVAILABLE")
+                                .put("error", "当前模式不支持导出诊断报告").toString())
+                    } else {
+                        onClientActivity?.let { cb -> main.post { cb(clientId, "diagnostics") } }
+                        reply(client, 200, "text/markdown; charset=utf-8", report)
                     }
                 }
                 request[0] == "GET" && !isAction && !isImportMusicFree && !isRestoreBackup && !isDiagnostics -> {

@@ -16,7 +16,7 @@ internal data class RemoteSessionHandlers(
     val exportBackup: (suspend (String) -> LibraryDocument)? = null,
     val importMusicFree: (suspend (clientId: String, String) -> PhoneHttpResponse)? = null,
     val restoreBackup: (suspend (clientId: String, Reader) -> PhoneHttpResponse)? = null,
-    val diagnostics: (suspend () -> String)? = null,
+    val diagnostics: (suspend () -> String?)? = null,
     val isPartyMode: () -> Boolean = { false },
 )
 
@@ -217,7 +217,7 @@ internal class PhoneSessions(
         exportBackup: (suspend (String) -> LibraryDocument)? = null,
         importMusicFree: (suspend (clientId: String, String) -> PhoneHttpResponse)? = null,
         restoreBackup: (suspend (clientId: String, Reader) -> PhoneHttpResponse)? = null,
-        diagnostics: (suspend () -> String)? = null,
+        diagnostics: (suspend () -> String?)? = null,
         isPartyMode: () -> Boolean = { partyOnly },
         snapshotEncoder: ((clientId: String) -> (() -> String))? = null,
         allowLoopbackFallback: Boolean = false,
