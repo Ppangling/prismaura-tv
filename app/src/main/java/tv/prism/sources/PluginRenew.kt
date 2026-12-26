@@ -28,6 +28,9 @@ import java.util.concurrent.ConcurrentHashMap
  * - 空对象或没有凭据字段：本次无需更新（算成功，可能平台侧没什么可换）
  * - `{ "state": "expired" | "unauthenticated" | "failed" }`：本次续期失败，按失败退避
  *
+ * "已失效"和"没得续"是两回事：账号快照说已失效时，插件回空对象只能说明没有可换的票，
+ * 不能当成"无需续期"回报给用户，这种情况下统一升级成 [RenewOutcome.NEEDS_LOGIN]。
+ *
  * 写回优先级：续期结果直接写进音源配置的同名项，所以对请求生效值来说高于用户手填值——手填值
  * 会被服务端认可的新值替代，设置页显示的值也和实际请求用的值保持一致（不再"看着过期其实能用"）。
  */
@@ -52,8 +55,8 @@ object PluginRenew {
 
     @Volatile private var started = false
 
-    /** 一次续期的结果：换到新凭据 / 平台说不用换 / 这次没续上。 */
-    enum class RenewOutcome { ROTATED, SKIPPED, FAILED }
+    /** 一次续期的结果：换到新凭据 / 平台说不用换 / 这次没续上 / 需要用户重新登录。 */
+    enum class RenewOutcome { ROTATED, SKIPPED, FAILED, NEEDS_LOGIN }
 
     data class RenewResult(val outcome: RenewOutcome, val message: String? = null)
 
@@ -88,7 +91,10 @@ object PluginRenew {
         if (!plugin.capabilities.has("renewLogin") || plugin.source.isBlank()) {
             return RenewResult(RenewOutcome.SKIPPED)
         }
-        if (!isLoggedIn(plugins, plugin)) return RenewResult(RenewOutcome.SKIPPED)
+        if (!isLoggedIn(plugins, plugin)) {
+            /* 未登录 / 已登出：这里不是"无需续期"，是"得重新登录"。 */
+            return RenewResult(RenewOutcome.NEEDS_LOGIN, "登录态不存在，需要重新登录")
+        }
         return renewOnce(plugins, plugin, context.getSharedPreferences(PREFS, Context.MODE_PRIVATE))
     }
 
@@ -125,18 +131,31 @@ object PluginRenew {
         }
     }
 
-    /* 已登录才续期：优先看宿主的账号状态快照，取不到再退回"配置里有凭据"这个弱判断。 */
-    private fun isLoggedIn(plugins: Plugins, plugin: Plugin): Boolean {
+    /* 已登录才续期：优先看宿主的账号状态快照，取不到再退回"配置里有凭据"这个弱判断。
+       注意 EXPIRED 也放行——登录态刚失效时 refresh token / 票据往往还能换出新票，这正是最该
+       续的时刻；插件自己会回 `{ state: "expired" }`，宿主如实记一次失败并退避，不会刷屏。 */
+    private fun isLoggedIn(plugins: Plugins, plugin: Plugin): Boolean =
         when (plugins.cachedAccountInfo(plugin.id)?.status) {
-            AccountStatus.AUTHENTICATED -> return true
-            AccountStatus.UNAUTHENTICATED, AccountStatus.EXPIRED -> return false
-            AccountStatus.UNKNOWN, null -> Unit
+            AccountStatus.AUTHENTICATED, AccountStatus.EXPIRED -> true
+            /* 未登录：连凭据都没有，没有续的意义。 */
+            AccountStatus.UNAUTHENTICATED -> false
+            AccountStatus.UNKNOWN, null -> hasCredentialVariable(plugin)
         }
+
+    private fun hasCredentialVariable(plugin: Plugin): Boolean {
         val variables = plugin.variables
         return variables.keys().asSequence().any { key ->
             credentialKey.containsMatchIn(key) && variables.optString(key).isNotBlank()
         }
     }
+
+    /* 账号快照说"没登录 / 已失效"：此时插件回空对象只能说明没有可换的票，
+       不能再对用户说"无需续期"，统一升级成"需要重新登录"。 */
+    private fun snapshotSaysDead(plugins: Plugins, id: String): Boolean =
+        when (plugins.cachedAccountInfo(id)?.status) {
+            AccountStatus.UNAUTHENTICATED, AccountStatus.EXPIRED -> true
+            else -> false
+        }
 
     private suspend fun renewOnce(plugins: Plugins, plugin: Plugin, prefs: SharedPreferences): RenewResult {
         val id = plugin.id
@@ -161,14 +180,19 @@ object PluginRenew {
         val deadState = payload?.optString("state").orEmpty().lowercase()
         if (deadState in deadStates) {
             val why = payload?.optString("message").takeIf { !it.isNullOrBlank() } ?: "平台回报登录态已失效"
+            /* 平台明确说失效：退避照记（别每小时重试），但给用户的结论是"重新登录"，不是"续期失败"。 */
             fail(prefs, id, why)
-            return RenewResult(RenewOutcome.FAILED, why)
+            return RenewResult(RenewOutcome.NEEDS_LOGIN, why)
         }
 
         val returned = credentialsOf(payload)
         if (returned == null) {
             succeed(prefs, id, rotated = false)
-            return RenewResult(RenewOutcome.SKIPPED, "平台没有可换的新凭据")
+            return if (snapshotSaysDead(plugins, id)) {
+                RenewResult(RenewOutcome.NEEDS_LOGIN, "没有可换的新凭据，登录态已失效，请重新登录")
+            } else {
+                RenewResult(RenewOutcome.SKIPPED, "平台没有可换的新凭据")
+            }
         }
 
         val live = plugins.state.value.plugins.firstOrNull { it.id == id }
@@ -185,7 +209,11 @@ object PluginRenew {
         }
         if (changed == 0) {
             succeed(prefs, id, rotated = false)
-            return RenewResult(RenewOutcome.SKIPPED, "凭据未变化")
+            return if (snapshotSaysDead(plugins, id)) {
+                RenewResult(RenewOutcome.NEEDS_LOGIN, "凭据未变化但账号已失效，请重新登录")
+            } else {
+                RenewResult(RenewOutcome.SKIPPED, "凭据未变化")
+            }
         }
         try {
             /* 走正式写回通道：清账号缓存、失效脚本缓存、刷新能力，和用户手填保存后的行为一致。
