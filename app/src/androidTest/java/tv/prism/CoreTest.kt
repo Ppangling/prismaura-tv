@@ -535,11 +535,27 @@ class CoreTest {
 
     @Test fun phoneHubCommandsUpdateLiveTvStateAndRejectStaleResults() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val activity = instrumentation.startActivitySync(
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
+        // Keep the fixture out of the device's saved queue and ignore any previous test's queue.
+        val storage = isolatedContext()
+        val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+        val isolate = ActivityLifecycleCallback { activity, stage ->
+            if (stage == Stage.PRE_ON_CREATE && activity is MainActivity) {
+                activity.resumeStore = ResumeStore(storage)
+                activity.queue = emptyList()
+                activity.queueIndex = -1
+            }
+        }
+        monitor.addLifecycleCallback(isolate)
+        val activity = try {
+            instrumentation.startActivitySync(
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            ) as MainActivity
+        } finally {
+            monitor.removeLifecycleCallback(isolate)
+        }
         try {
-            instrumentation.runOnMainSync { (activity as MainActivity).updatePreference("partyMode", "false") }
+            withTimeout(10_000) { while (!activity.appReady) delay(50) }
+            instrumentation.runOnMainSync { activity.partyMode = false }
             val button = withTimeout(10_000) {
                 fun findRemote(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
                     if (node == null) return null
@@ -558,7 +574,7 @@ class CoreTest {
             var remote: PhoneInput? = null
             withTimeout(5_000) {
                 while (remote == null) {
-                    instrumentation.runOnMainSync { remote = (activity as MainActivity).phoneSessions.remoteSession }
+                    instrumentation.runOnMainSync { remote = activity.phoneSessions.remoteSession }
                     if (remote == null) delay(50)
                 }
             }
@@ -582,6 +598,17 @@ class CoreTest {
             assertTrue(before.has("tasks"))
             assertTrue(command("page", "search").getBoolean("ok"))
             assertEquals("search", state().getString("page"))
+            assertEquals(0, before.getInt("queueSize"))
+            val empty = command("player", "")
+            assertFalse(empty.getBoolean("ok"))
+            assertEquals("当前没有正在播放的歌曲", empty.getString("error"))
+            assertFalse(state().getBoolean("playerOpen"))
+
+            instrumentation.runOnMainSync {
+                activity.queue = listOf(Song("fixture", JSONObject().put("id", "remote").put("title", "遥控测试曲")))
+                activity.queueIndex = 0
+            }
+            assertEquals("遥控测试曲", state().getString("title"))
             assertTrue(command("player", "").getBoolean("ok"))
             assertTrue(state().getBoolean("playerOpen"))
             assertTrue(command("closePlayer", "").getBoolean("ok"))
@@ -594,7 +621,13 @@ class CoreTest {
             assertEquals("音源不存在", command("sourceToggle", "missing").getString("error"))
             assertEquals("未知操作", command("unknown", "").getString("error"))
         } finally {
-            instrumentation.runOnMainSync { activity.finish() }
+            instrumentation.runOnMainSync {
+                activity.exitingAfterResumeSave = true
+                activity.queue = emptyList()
+                activity.queueIndex = -1
+                activity.finish()
+            }
+            storage.filesDir.deleteRecursively()
         }
     }
 

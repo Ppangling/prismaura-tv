@@ -977,6 +977,7 @@ class PointerAndTouchAdaptTest {
 
     @Test
     fun coverCardsStayCleanWhileTrackRowExposesHoverOrTouchMoreAndTouchSuppressesFocusRing() = runBlocking<Unit> {
+        val hostProfile = resolveDeviceProfile(targetContext)
         lateinit var favSong: Song
         val host = launchIsolated { plugins, library, _ ->
             val plugin = installPlugin(
@@ -1062,12 +1063,20 @@ class PointerAndTouchAdaptTest {
             val closeMenuBounds = Rect().also { closeMenuNode.getBoundsInScreen(it) }
             injectTouchTap(closeMenuBounds.exactCenterX(), closeMenuBounds.exactCenterY())
             await("PrismActionMenu dismissed via touch") {
-                true.takeIf { findLabelNode("关闭菜单", focused = false) == null }
+                true.takeIf { host.activity.hasWindowFocus() && findLabelNode("关闭菜单", focused = false) == null }
             }
-            assertTrue(
-                "Card must remain unfocused in touch mode after dismissing action menu",
-                findLabelNode("触控测试歌单", focused = true) == null,
-            )
+            // A TV returns to remote navigation when the parent window regains focus.
+            if (hostProfile.isTv) {
+                label("触控测试歌单", focused = true)
+                enterTouchModeInWindow(host, "touch mode restored for home cards")
+            } else {
+                label("触控测试歌单")
+                assertTrue("Touch device should stay in touch mode", host.activity.window.decorView.isInTouchMode)
+                assertTrue(
+                    "Card must remain unfocused in touch mode after dismissing action menu",
+                    findLabelNode("触控测试歌单", focused = true) == null,
+                )
+            }
 
             // Also verify Home PrismCoverCard mounts 0 "更多操作" in touch mode (homeListState already scrolled to shelf).
             instrumentation.runOnMainSync { host.activity.page = "home" }
@@ -1095,7 +1104,6 @@ class PointerAndTouchAdaptTest {
                 host.activity.libraryViewModel.open("favorites")
                 host.activity.page = "library"
             }
-            val hostProfile = resolveDeviceProfile(targetContext)
             label("查找歌曲")
             instrumentation.waitForIdleSync()
             if (!hostProfile.touchFirst) {
@@ -1147,17 +1155,24 @@ class PointerAndTouchAdaptTest {
             val playerMoreBounds = Rect().also { label("更多").getBoundsInScreen(it) }
             injectMouseClick(playerMoreBounds.exactCenterX(), playerMoreBounds.exactCenterY())
 
-            label("添加到歌单")
-            label("移出播放队列")
+            val addAction = label("添加到歌单")
+            // On shorter screens the management group starts below the drawer viewport.
+            if (findLabelNode("移出播放队列", focused = false) == null) {
+                val list = generateSequence(addAction) { it.parent }.first { it.isScrollable }
+                assertTrue(list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))
+                label("移出播放队列")
+                assertTrue(list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD))
+            }
             delay(350)
             val addToPlaylistBounds = Rect().also { label("添加到歌单").getBoundsInScreen(it) }
             injectMouseClick(addToPlaylistBounds.exactCenterX(), addToPlaylistBounds.exactCenterY())
 
-            label("添加到歌单")
+            label("新建歌单")
             sendKey(KeyEvent.KEYCODE_BACK)
             await("Playlist picker closed") {
-                true.takeIf { findLabelNode("关闭菜单", focused = false) == null }
+                true.takeIf { findLabelNode("新建歌单", focused = false) == null }
             }
+            label("播放进度")
         } finally {
             instrumentation.setInTouchMode(false)
             host.close()
@@ -2670,33 +2685,37 @@ class PointerAndTouchAdaptTest {
                 JSONObject().put("id", "s3").put("title", "无时长曲目").put("artist", "歌手B"),
                 "音源B",
             )
+            // Scope time labels to their track so neither the clock nor another row can match.
+            val time = Regex("""(?:\d+|--):(?:\d{2}|--)""")
+            suspend fun durations(song: Song): List<String> {
+                val row = generateSequence(label(song.title)) { it.parent }.first { it.isClickable }
+                return nodes().mapNotNull { node ->
+                    node.text?.toString()?.takeIf { time.matches(it) && generateSequence(node) { it.parent }.contains(row) }
+                }
+            }
 
-            // 1) When search results include durations on wide screen, duration column & labels appear.
+            // 1) Wide results display zero-padded durations directly in the track rows.
             instrumentation.runOnMainSync {
                 host.activity.page = "search"
                 host.activity.searchViewModel.setType("music")
-                host.activity.searchViewModel.setTerm("Hello")
+                host.activity.searchViewModel.setTerm("Hel")
                 host.activity.searchViewModel.setPage(
                     tv.prism.catalog.SearchResultsPage(songs = listOf(songWithDuration, ringtone)),
                 )
             }
-            label("时长")
-            label("4:55")
-            label("0:53")
+            assertEquals(listOf("04:55"), durations(songWithDuration))
+            assertEquals(listOf("00:53"), durations(ringtone))
 
-            // 2) When no plugin supplies duration, the duration column is hidden so titles keep full width.
+            // 2) A missing duration leaves no time or placeholder on the row.
             instrumentation.runOnMainSync {
                 host.activity.searchViewModel.setTerm("无时长")
                 host.activity.searchViewModel.setPage(
                     tv.prism.catalog.SearchResultsPage(songs = listOf(songNoDuration)),
                 )
             }
-            label("无时长曲目")
-            await("Duration header hidden when no song has duration") {
-                true.takeIf { findLabelNode("时长", focused = false) == null }
-            }
+            assertEquals(emptyList<String>(), durations(songNoDuration))
 
-            // 3) When all sources fail with 0 results, empty state shows failure + 重试搜索 instead of 修改关键词.
+            // 3) A failed search keeps the keyword and offers retry.
             instrumentation.runOnMainSync {
                 host.activity.searchViewModel.setTerm("断网测试")
                 host.activity.searchViewModel.setPage(
@@ -2707,16 +2726,17 @@ class PointerAndTouchAdaptTest {
             label("重试搜索")
             assertTrue(
                 "Failed empty search must not suggest changing keywords as primary CTA",
-                findLabelNode("修改关键词", focused = false) == null,
+                findLabelNode("清空关键词", focused = false) == null,
             )
 
-            // 4) Normal 0 results (no failureSummary) still prompts 修改关键词.
+            // 4) An ordinary empty result offers to clear the keyword.
             instrumentation.runOnMainSync {
                 host.activity.searchViewModel.setPage(
                     tv.prism.catalog.SearchResultsPage(songs = emptyList(), failureSummary = ""),
                 )
             }
-            label("修改关键词")
+            label("清空关键词")
+            assertTrue(findLabelNode("重试搜索", focused = false) == null)
         } finally {
             host.close()
         }
