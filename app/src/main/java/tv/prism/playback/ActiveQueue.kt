@@ -35,6 +35,9 @@ internal object ActiveQueue {
 
     fun indexOfEntryId(entryId: String): Int = if (entryId.isBlank()) -1 else entryIds.indexOf(entryId)
 
+    fun indexOfEntryId(entryId: String, key: String): Int =
+        indexOfEntryId(entryId).takeIf { entries.getOrNull(it)?.key == key } ?: -1
+
     private fun updateEntries(items: List<Song>, ids: List<String>) {
         entryIds = ids
         order = order.updated(items.map { it.key }, ids)
@@ -175,6 +178,16 @@ internal object ActiveQueue {
         return target
     }
 
+    private fun upcomingIndices(): List<Int> {
+        if (!radio && order.indices.size == entries.size) {
+            return order.indices.drop(order.indices.indexOf(index) + 1)
+        }
+        val split = if (index in entries.indices) index + 1 else 0
+        return (split until entries.size).toList()
+    }
+
+    fun upcomingIndexOf(key: String): Int? = upcomingIndices().firstOrNull { entries[it].key == key }
+
     fun enqueueEntry(
         song: Song,
         next: Boolean,
@@ -183,25 +196,16 @@ internal object ActiveQueue {
         promoteIndex: Int? = null,
         targetEntryId: String? = null,
     ): Int {
-        val current = entries.getOrNull(index)?.key
-        if (!allowCurrentDuplicate && current == song.key) return -1
-        val upcomingOrdered: List<Int> = if (!radio && order.indices.size == entries.size) {
-            val curPos = order.indices.indexOf(index)
-            if (curPos >= 0) order.indices.drop(curPos + 1) else order.indices
-        } else {
-            val split = if (index in entries.indices) index + 1 else 0
-            (split until entries.size).toList()
+        if (targetEntryId == null && !allowCurrentDuplicate && entries.getOrNull(index)?.key == song.key) return -1
+        val exactIndex = when {
+            promoteIndex != null -> {
+                require(next && promoteIndex in upcomingIndices() && entries[promoteIndex].key == song.key)
+                promoteIndex
+            }
+            targetEntryId != null -> indexOfEntryId(targetEntryId, song.key)
+                .takeIf { it >= 0 && it != index } ?: return -1
+            else -> upcomingIndexOf(song.key)
         }
-        val upcomingSet = upcomingOrdered.toSet()
-        if (promoteIndex != null) {
-            require(next && promoteIndex in upcomingSet && entries[promoteIndex].key == song.key)
-        }
-        val exactIndex = promoteIndex
-            ?: targetEntryId
-                ?.takeIf { it.isNotBlank() }
-                ?.let { id -> indexOfEntryId(id) }
-                ?.takeIf { it in entries.indices && it != index && entries[it].key == song.key }
-            ?: upcomingOrdered.firstOrNull { entries[it].key == song.key }
         beforeQueueEdit()
         val nextEntries = ArrayList<Song>(entries.size + 1)
         val nextIds = ArrayList<String>(entries.size + 1)

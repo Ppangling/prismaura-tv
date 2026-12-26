@@ -30,7 +30,6 @@ internal fun MainActivity.TrackActionsMenu(
 ) {
     val song = target.song
     val homeHero = target.list == "home-hero"
-    val canEnqueue = target.list != "player" && song.key != queue.getOrNull(queueIndex)?.key
     var pickingPlaylist by remember(song.key) { mutableStateOf(false) }
     val picker: (@Composable () -> Unit)? = if (pickingPlaylist) {
         { PlaylistPickerPanel(listOf(song), libraryState, onDismiss) }
@@ -42,23 +41,12 @@ internal fun MainActivity.TrackActionsMenu(
     val canWatchMv = openMv != null && song.hasMv && songPlugin?.capabilities?.has("mvSource") == true
     val artistDetail = supportsSubjectSearch(songPlugin, "artist")
     val albumDetail = supportsSubjectSearch(songPlugin, "album")
-    val targetEntryId = remember(target) {
-        target.queueEntryId
-            ?: target.queueIndex?.takeIf { queue.getOrNull(it)?.key == song.key }?.let { ActiveQueue.entryIdAt(it) }
-            ?: if (target.list == "player") {
-                queueIndex.takeIf { queue.getOrNull(it)?.key == song.key }?.let { ActiveQueue.entryIdAt(it) }
-            } else null
-    }
-    fun resolveTargetQueueIndex(): Int = when {
-        target.list !in setOf("queue", "player") -> -1
-        targetEntryId != null -> ActiveQueue.indexOfEntryId(targetEntryId)
-            .takeIf { it in queue.indices && queue[it].key == song.key } ?: -1
-        target.list == "queue" -> target.queueIndex?.takeIf { queue.getOrNull(it)?.key == song.key } ?: -1
-        else -> (target.queueIndex ?: queueIndex).takeIf { queue.getOrNull(it)?.key == song.key } ?: -1
-    }
-    val hadQueueEntry = remember(target) { resolveTargetQueueIndex() in queue.indices }
-    val targetQueueIndex = resolveTargetQueueIndex()
-    val queueEntryArg = if (target.list == "queue") targetEntryId else null
+    val targetQueueIndex = target.liveQueueIndex()
+    val fromQueue = target.list == "queue"
+    val canEnqueue = if (fromQueue) {
+        targetQueueIndex >= 0 && targetQueueIndex != queueIndex
+    } else target.list != "player" && song.key != queue.getOrNull(queueIndex)?.key
+    val queueEntryArg = if (fromQueue) target.queueEntryId else null
     PrismActionMenu(song.title, song.artist, song, onDismiss = onDismiss, notice = menuNotice, replacement = picker,
         onBackFromReplacement = { pickingPlaylist = false }, actions = buildList {
             if (homeHero) add(PrismMenuAction("查看播放页", "play", navigates = true) {
@@ -103,7 +91,7 @@ internal fun MainActivity.TrackActionsMenu(
                 onDismiss()
                 lifecycleScope.launch { try { library.removeRecent(song); status = "已删除播放记录" } catch (e: Exception) { status = e.message ?: "删除失败" } }
             })
-            if (targetQueueIndex in queue.indices || (target.list in setOf("queue", "player") && hadQueueEntry)) {
+            if (target.queueEntryId != null) {
                 val stillPresent = targetQueueIndex in queue.indices
                 add(PrismMenuAction(
                     "移出播放队列",
@@ -112,7 +100,7 @@ internal fun MainActivity.TrackActionsMenu(
                     enabled = stillPresent,
                     destructive = true,
                 ) {
-                    val liveIndex = resolveTargetQueueIndex()
+                    val liveIndex = target.liveQueueIndex()
                     onDismiss()
                     if (liveIndex !in queue.indices) {
                         status = "播放列表已变化"

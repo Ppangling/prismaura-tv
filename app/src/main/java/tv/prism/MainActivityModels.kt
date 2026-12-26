@@ -12,6 +12,7 @@ import tv.prism.library.Song
 import tv.prism.lyrics.LyricLine
 import tv.prism.lyrics.LyricPayload
 import tv.prism.lyrics.LyricStatus
+import tv.prism.playback.ActiveQueue
 import tv.prism.sources.Plugin
 import tv.prism.ui.playback.PrismLoadingSkeleton
 import tv.prism.ui.widgets.LocalPrismColors
@@ -26,9 +27,13 @@ internal data class TrackMenuTarget(
     val song: Song,
     val list: String? = null,
     val originFocus: String = "",
-    val queueIndex: Int? = null,
     val queueEntryId: String? = null,
-)
+) {
+    fun liveQueueIndex(): Int = queueEntryId?.let { ActiveQueue.indexOfEntryId(it, song.key) } ?: -1
+
+    fun isCurrent(): Boolean = ActiveQueue.songs.getOrNull(ActiveQueue.index)?.key == song.key &&
+        (queueEntryId == null || queueEntryId == ActiveQueue.entryIdAt(ActiveQueue.index))
+}
 internal data class PartyRequestNotice(
     val token: Int,
     val title: String,

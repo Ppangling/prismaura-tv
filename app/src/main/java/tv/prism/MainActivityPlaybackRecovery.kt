@@ -21,6 +21,7 @@ import tv.prism.library.Song
 import tv.prism.lyrics.LyricCalibration
 import tv.prism.lyrics.LyricStatus
 import tv.prism.playback.ActiveQueue
+import tv.prism.playback.alternateSongSources
 import tv.prism.playback.isTemporaryNetworkFailure
 import tv.prism.playback.PlaybackMode
 import tv.prism.playback.PlaybackPhase
@@ -36,6 +37,7 @@ import tv.prism.playback.qualityAttempts
 import tv.prism.playback.qualityOptions
 import tv.prism.playback.recoveryDurationAccepted
 import tv.prism.playback.sameRecording
+import tv.prism.sources.Plugin
 import tv.prism.sources.CLOCK_SKEW_SSL_MESSAGE
 import tv.prism.sources.clockSkewSslMessageOrNull
 
@@ -745,6 +747,11 @@ internal fun MainActivity.advanceAfterFailureImpl(song: Song, detail: String, au
         }
     }
 }
+
+internal fun MainActivity.canChoosePlaybackSource(song: Song, installed: List<Plugin>): Boolean =
+    (playbackSong()?.key != song.key && (song.pluginId == "local" ||
+        installed.any { it.id == song.pluginId && it.enabled && it.capabilities.has("media") })) ||
+        alternateSongSources(song, installed).isNotEmpty()
 
 internal fun MainActivity.showPlaybackFailure(song: Song, detail: String) {
     suppressLaunchAutoSkip = false

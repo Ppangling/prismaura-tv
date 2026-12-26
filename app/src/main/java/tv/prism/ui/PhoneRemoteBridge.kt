@@ -33,8 +33,8 @@ private fun resolvePhoneQueueIndex(
     staleMessage: String,
 ): Int {
     if (entryId.isNotBlank()) {
-        val liveIndex = tv.prism.playback.ActiveQueue.indexOfEntryId(entryId)
-        require(liveIndex in queue.indices && queue[liveIndex].key == key) { staleMessage }
+        val liveIndex = tv.prism.playback.ActiveQueue.indexOfEntryId(entryId, key)
+        require(liveIndex >= 0) { staleMessage }
         return liveIndex
     }
     require(queue.getOrNull(index)?.key == key) { staleMessage }

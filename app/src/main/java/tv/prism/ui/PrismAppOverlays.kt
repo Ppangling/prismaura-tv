@@ -71,7 +71,7 @@ internal class PrismOverlayState(
     var queueOrigin by mutableStateOf<Pair<String, FocusRequester>?>(null)
     var returnFromPlayerSearch by mutableStateOf<(() -> Unit)?>(null)
     var pendingSong by mutableStateOf<Song?>(null)
-    var playerSourceChooser by mutableStateOf<Pair<Song, List<Plugin>>?>(null)
+    var playerSourceChooser by mutableStateOf<Pair<TrackMenuTarget, List<Plugin>>?>(null)
     var trackMenu by mutableStateOf<TrackMenuTarget?>(null)
     var subjectMenu by mutableStateOf<SavedSubject?>(null)
     var collectionMenu by mutableStateOf<CollectionMenuTarget?>(null)
@@ -305,15 +305,13 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
                 savedEntryId = queueFocusedEntryId,
                 skipEntranceAnimation = queueYielded,
                 onClose = { queueOpen = false },
-                onSongMenu = { song, targetIndex, focus ->
-                    val entryId = ActiveQueue.entryIdAt(targetIndex)
+                onSongMenu = { song, entryId, focus ->
                     queueFocusedEntryId.value = entryId
                     overlays.menuReturnFocus = focus
                     overlays.trackMenu = TrackMenuTarget(
                         song,
                         list = "queue",
-                        originFocus = "queue:${entryId ?: "${song.key}:$targetIndex"}",
-                        queueIndex = targetIndex,
+                        originFocus = "queue:$entryId",
                         queueEntryId = entryId,
                     )
                 },
@@ -328,9 +326,10 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
         emptySet()
     }
 
-    overlays.playerSourceChooser?.let { (chooserSong, sources) ->
-        val currentOriginal = queue.getOrNull(queueIndex)
-        val activeKey = if (currentOriginal?.key == chooserSong.key) {
+    overlays.playerSourceChooser?.let { (target, sources) ->
+        val chooserSong = target.song
+        val isCurrent = target.isCurrent()
+        val activeKey = if (isCurrent) {
             playbackSong()?.key ?: chooserSong.key
         } else {
             pinnedSources.resolve(chooserSong, activePlugins)?.key ?: chooserSong.key
@@ -345,14 +344,14 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
             plugins,
             alternateFavoriteKeys,
             activeSourceKey = activeKey,
+            keepProgress = isCurrent && playbackPhase != PlaybackPhase.Finished,
             canRestoreOriginal = canRestore,
             onDismiss = { overlays.playerSourceChooser = null },
             onPlay = { candidate ->
                 overlays.playerSourceChooser = null
-                val latestOriginal = queue.getOrNull(queueIndex)
-                if (latestOriginal != null && latestOriginal.key == chooserSong.key) {
+                if (target.isCurrent()) {
                     playAlternateSource(
-                        original = latestOriginal,
+                        original = queue[queueIndex],
                         candidateSong = candidate.song,
                         matchesRecording = candidate.matchesRecording,
                         targetQueueIndex = queueIndex,
@@ -368,8 +367,8 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
     overlays.trackMenu?.let { target ->
         var choosingSource by remember(target) { mutableStateOf(false) }
         val available = remember(target, activePlugins) { alternateSongSources(target.song, activePlugins) }
-        val currentOriginal = queue.getOrNull(queueIndex)
-        val activeKey = if (currentOriginal?.key == target.song.key) {
+        val isCurrent = target.isCurrent()
+        val activeKey = if (isCurrent) {
             playbackSong()?.key ?: target.song.key
         } else {
             pinnedSources.resolve(target.song, activePlugins)?.key ?: target.song.key
@@ -392,16 +391,22 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
                 plugins,
                 alternateFavoriteKeys,
                 activeSourceKey = activeKey,
+                keepProgress = isCurrent && playbackPhase != PlaybackPhase.Finished,
                 canRestoreOriginal = canRestore,
                 onDismiss = { choosingSource = false },
                 onPlay = { candidate ->
                     overlays.trackMenu = null
+                    val liveIndex = target.liveQueueIndex()
+                    if (target.queueEntryId != null && liveIndex < 0) {
+                        status = "播放列表已变化，请重新选择歌曲"
+                        return@OtherSourcesDialog
+                    }
                     queueOpen = false
                     playAlternateSource(
                         original = target.song,
                         candidateSong = candidate.song,
                         matchesRecording = candidate.matchesRecording,
-                        targetQueueIndex = target.queueIndex ?: -1,
+                        targetQueueIndex = liveIndex,
                         preservePauseState = target.list == "player",
                     )
                 },

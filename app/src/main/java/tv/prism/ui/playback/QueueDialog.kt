@@ -139,7 +139,7 @@ internal fun QueueDialog(
     skipEntranceAnimation: Boolean = false,
     remaining: String = "",
     onClose: () -> Unit,
-    onSongMenu: (Song, Int, FocusRequester) -> Unit,
+    onSongMenu: (Song, String, FocusRequester) -> Unit,
     onPlay: (Int) -> Unit,
 ) {
     val c = LocalPrismColors.current
@@ -151,12 +151,13 @@ internal fun QueueDialog(
     val queueFocusIndex = order.indexOf(queueIndex).coerceAtLeast(0)
     val queueListState = listState
     val fallbackEntryIds = remember(queue) { uniqueComposeKeys(queue) { it.key } }
+    val queueEntryIds = if (ActiveQueue.songs === queue) ActiveQueue.entryIds else emptyList()
     fun entryIdFor(index: Int): String =
-        ActiveQueue.takeIf { it.songs === queue }?.entryIdAt(index)
+        queueEntryIds.getOrNull(index)
             ?: fallbackEntryIds.getOrNull(index)
             ?: "queue-idx:$index"
     fun rowFocusFor(entryId: String): FocusRequester = detailFocus("queue:$entryId")
-    val orderEntryIds = remember(order, queue, fallbackEntryIds) {
+    val orderEntryIds = remember(order, queueEntryIds, fallbackEntryIds) {
         order.map { idx -> entryIdFor(idx) }
     }
     val initialCursor = resolveInitialQueueCursor(
@@ -546,7 +547,7 @@ internal fun QueueDialog(
                                             Modifier
                                         },
                                     )
-                                val activePartyKey = ActiveQueue.takeIf { it.songs === queue }?.entryIdAt(index)
+                                val activePartyKey = queueEntryIds.getOrNull(index)
                                 val requester = (activePartyKey?.let { partyRequesters[it] } ?: partyRequesters[item.key]).orEmpty()
                                 val trailingText = when {
                                     isCurrent && requester.isNotBlank() -> "当前曲目 · $requester"
@@ -566,7 +567,7 @@ internal fun QueueDialog(
                                     trailingAccent = isCurrent,
                                     onLongPress = {
                                         syncCursor(position)
-                                        onSongMenu(item, index, rowFocus)
+                                        onSongMenu(item, entryId, rowFocus)
                                     },
                                     onFocusChanged = { focused ->
                                         if (focused && navigated && focusMove?.isActive != true) syncCursor(position)

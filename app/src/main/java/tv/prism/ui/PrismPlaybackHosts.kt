@@ -23,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import tv.prism.LyricSearch
+import tv.prism.canChoosePlaybackSource
 import tv.prism.canSearchLyrics
 import tv.prism.MainActivity
 import tv.prism.toggleRadio
@@ -165,7 +166,7 @@ internal class MvOverlayController(
                     ?: if (switchingSame) activeMvEntryId else null
                     ?: activity.queueIndex.takeIf { activity.queue.getOrNull(it)?.key == song.key }?.let { ActiveQueue.entryIdAt(it) }
                 val resolvedQueueIndex = resolvedEntryId
-                    ?.let { id -> ActiveQueue.indexOfEntryId(id).takeIf { it in activity.queue.indices && activity.queue[it].key == song.key } }
+                    ?.let { id -> ActiveQueue.indexOfEntryId(id, song.key).takeIf { it >= 0 } }
                     ?: queueIndex?.takeIf { activity.queue.getOrNull(it)?.key == song.key }
                     ?: if (switchingSame) activeMvQueueIndex?.takeIf { activity.queue.getOrNull(it)?.key == song.key } else null
                     ?: activity.queueIndex.takeIf { activity.queue.getOrNull(it)?.key == song.key }
@@ -209,6 +210,15 @@ internal fun MainActivity.rememberMvOverlayController(): MvOverlayController {
         }
     }
     return controller
+}
+
+internal fun MainActivity.openPlayerSources(song: Song, overlays: PrismOverlayState) {
+    val target = TrackMenuTarget(song, list = "player", queueEntryId = ActiveQueue.entryIdAt(queueIndex) ?: return)
+    overlays.playerSourceChooser = target to alternateSongSources(
+        song, plugins.state.value.plugins,
+        pinnedCounts = pinnedSources.pluginCounts(),
+        searchLatencies = searchSession.latenciesSnapshot(),
+    )
 }
 
 @Composable
@@ -278,14 +288,8 @@ internal fun MainActivity.PrismFullscreenPlayerHost(
                 ) {
                     PrismBackground {
                         val streamSong = playbackSong() ?: song
-                        val otherSources = remember(song, activePlugins) {
-                            song?.let { alternateSongSources(it, activePlugins) }.orEmpty()
-                        }
-                        val canRestoreOriginalSource = remember(song, streamSong, activePlugins) {
-                            song != null && streamSong != null && streamSong.key != song.key && (
-                                song.pluginId == "local" ||
-                                    activePlugins.any { it.id == song.pluginId && it.capabilities.has("media") }
-                            )
+                        val canChooseSource = remember(song, streamSong, activePlugins) {
+                            song != null && canChoosePlaybackSource(song, activePlugins)
                         }
                         val externalLyricSources = enabledExternalLyricSources()
                         tv.prism.ui.playback.PrismPlayer(
@@ -306,14 +310,8 @@ internal fun MainActivity.PrismFullscreenPlayerHost(
                             streamFormat,
                             streamSeekable = streamSeekable,
                             playbackSource = streamSong,
-                            onOtherSources = if (song != null && (otherSources.isNotEmpty() || canRestoreOriginalSource)) {
-                                {
-                                    overlays.playerSourceChooser = song to tv.prism.playback.rankAlternatePlugins(
-                                        otherSources,
-                                        pinnedCounts = pinnedSources.pluginCounts(),
-                                        searchLatencies = searchSession.latenciesSnapshot(),
-                                    )
-                                }
+                            onOtherSources = if (song != null && canChooseSource) {
+                                { openPlayerSources(song, overlays) }
                             } else null,
                             hasMv = song != null && song.hasMv && song.pluginId in mvCapableIds,
                             mvResolving = mvController.mvResolving,
@@ -382,7 +380,6 @@ internal fun MainActivity.PrismFullscreenPlayerHost(
                                 overlays.trackMenu = TrackMenuTarget(
                                     current,
                                     list = "player",
-                                    queueIndex = queueIndex,
                                     queueEntryId = ActiveQueue.entryIdAt(queueIndex),
                                 )
                             },
@@ -391,14 +388,10 @@ internal fun MainActivity.PrismFullscreenPlayerHost(
                                 overlays.pendingSong = current
                             },
                             onRemoveFromQueue = if (song != null && queueIndex in queue.indices) {
-                                val targetIndex = queueIndex
-                                val targetEntryId = ActiveQueue.entryIdAt(targetIndex)
+                                val targetEntryId = ActiveQueue.entryIdAt(queueIndex)
                                 val targetSong = song
                                 {
-                                    val liveIndex = targetEntryId?.let { ActiveQueue.indexOfEntryId(it) }
-                                        ?.takeIf { it in queue.indices && queue[it].key == targetSong.key }
-                                        ?: targetIndex.takeIf { it in queue.indices && queue[it].key == targetSong.key }
-                                        ?: -1
+                                    val liveIndex = targetEntryId?.let { ActiveQueue.indexOfEntryId(it, targetSong.key) } ?: -1
                                     if (liveIndex !in queue.indices) {
                                         status = "播放列表已变化"
                                     } else {

@@ -94,6 +94,7 @@ internal fun OtherSourcesDialog(
     favoriteKeys: Set<String>,
     activeSourceKey: String = original.key,
     canRestoreOriginal: Boolean = false,
+    keepProgress: Boolean = false,
     onDismiss: () -> Unit,
     onPlay: (AlternateSong) -> Unit,
 ) {
@@ -317,7 +318,9 @@ internal fun OtherSourcesDialog(
                                 }
                                 alternateSourceGroup(
                                     candidates = matched,
-                                    heading = "相同版本".takeIf { matched.isNotEmpty() },
+                                    heading = if (matched.isEmpty()) null else if (keepProgress) {
+                                        "相同版本 · 保留进度，播放成功后记住选择"
+                                    } else "相同版本 · 播放成功后记住选择",
                                     startIndex = restoreList.size,
                                     firstOptionAnchor = firstOptionAnchor,
                                     closeFocus = closeFocus,
@@ -329,7 +332,7 @@ internal fun OtherSourcesDialog(
                                 )
                                 alternateSourceGroup(
                                     candidates = uncertain,
-                                    heading = "相似版本".takeIf { uncertain.isNotEmpty() },
+                                    heading = "相似版本 · 从头试听，不改变已记住的音源".takeIf { uncertain.isNotEmpty() },
                                     startIndex = restoreList.size + matched.size,
                                     firstOptionAnchor = firstOptionAnchor,
                                     closeFocus = closeFocus,
@@ -418,7 +421,7 @@ private fun LazyListScope.alternateSourceGroup(
         val subtitle = if (restoreOriginalRow) {
             song.sourceLabel.ifBlank { "原音源" }
         } else {
-            listOf(song.artist, song.album).filter { it.isNotBlank() }.joinToString(" · ")
+            listOfNotNull(song.durationLabel.takeIf { song.durationSeconds > 0 }, song.artist, song.album).filter { it.isNotBlank() }.joinToString(" · ")
         }
         val trailingText = when {
             isCurrent -> "使用中"
