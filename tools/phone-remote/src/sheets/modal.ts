@@ -311,6 +311,7 @@ export function openSheet(title: string, html: string, kind: string){
   var scrollTop = wasOpen && sheetsState.sheetKind === kind ? $("sheet-body").scrollTop : 0;
   sheetsState.sheetKind = kind || "";
   $("sheet-title").textContent = title;
+  $("source-scope-actions").hidden = kind !== "sources";
   var fixed = kind === "device-pages" || kind === "playback-actions" || kind === "cloud-sources";
   $("cloud-sources").hidden = kind !== "cloud-sources";
   $("device-pages").hidden = kind !== "device-pages";
@@ -344,6 +345,7 @@ export function closeSheet(fromHistory?: boolean){
   navigationState.sheetSavedMainScroll = null;
   sheetsState.sheetOpen = false;
   sheetsState.sheetKind = "";
+  sheetsState.draftSources = [];
   sheetsState.sheetSourceDetailId = null;
   pendingQueueCenter = false;
   pendingQueueScrollFromStart = null;
@@ -577,18 +579,33 @@ export function showSongActions(key: string){
     + '<button class="sheet-option" data-song-action="next">下一首播放</button>'
     + '<button class="sheet-option" data-song-action="last">添加到播放队列</button>', "songActions");
 }
-/* 音源范围是多选：点一个就切换一个，抽屉不关，收起时才看到结果。 */
+export function searchSources(){
+  return (sessionState.snapshot?.sources || []).filter(item => item.enabled && item.supportsSearch !== false);
+}
+
+export function toggleDraftSource(id?: string){
+  var draft = sheetsState.draftSources;
+  if (id === "") draft.length = 0;
+  else if (id && draft.includes(id)) draft.splice(draft.indexOf(id), 1);
+  else if (id) draft.push(id);
+  $("sheet-body").querySelectorAll<HTMLButtonElement>("[data-search-source]").forEach(function(button){
+    var chosen = draft.includes(button.getAttribute("data-search-source"));
+    button.classList.toggle("on", chosen);
+    button.setAttribute("aria-pressed", String(chosen));
+  });
+  $("source-apply").textContent = draft.length ? "应用 " + draft.length + " 个音源" : "应用全部音源";
+}
+
 export function showSources(){
-  var chosen = searchState.sources;
-  var enabled = ((sessionState.snapshot && sessionState.snapshot.sources) || []).filter(function(item){ return item.enabled && item.supportsSearch !== false; });
-  sheetsState.sheetSourcesSignature = JSON.stringify(chosen);
-  var all = '<button class="sheet-option' + (chosen.length ? "" : " on") + '" data-search-source="">'
-    + "<span>全部音源</span>" + (chosen.length ? "" : tick) + "</button>";
-  openSheet("搜索音源 · 可多选", all + enabled.map(function(item){
-    var on = chosen.indexOf(item.id) >= 0;
-    return '<button class="sheet-option' + (on ? " on" : "") + '" data-search-source="' + esc(item.id) + '">'
-      + platformIcon(item.platformIcon) + "<span>" + esc(item.name) + "</span>" + (on ? tick : "") + "</button>";
-  }).join("") + '<p class="sheet-empty">不选任何音源即全部一起搜</p>', "sources");
+  var enabled = searchSources();
+  var selected = sheetsState.sheetKind === "sources" ? sheetsState.draftSources : searchState.sources;
+  sheetsState.draftSources = selected.filter(id => enabled.some(item => item.id === id));
+  sheetsState.sheetSourcesSignature = JSON.stringify(enabled.map(item => [item.id, item.name]));
+  openSheet("搜索音源 · 可多选", enabled.map(function(item){
+    return '<button class="sheet-option" data-search-source="' + esc(item.id) + '">'
+      + platformIcon(item.platformIcon) + "<span>" + esc(item.name) + "</span>" + tick + "</button>";
+  }).join(""), "sources");
+  toggleDraftSource();
 }
 export function syncSheet(){
   if (sheetsState.sheetOpen && sheetsState.sheetKind === "accountFeed" && cloudState.accountFeed){
@@ -660,7 +677,7 @@ export function syncSheet(){
     }
   }
   if (!sheetsState.sheetOpen || sheetsState.sheetKind !== "sources") return;
-  if (JSON.stringify(searchState.sources) !== sheetsState.sheetSourcesSignature) showSources();
+  if (JSON.stringify(searchSources().map(item => [item.id, item.name])) !== sheetsState.sheetSourcesSignature) showSources();
 }
 
 export function renderPluginReplacement(s: Pick<RemoteSnapshot, "pluginReplacement" | "importBusy">){

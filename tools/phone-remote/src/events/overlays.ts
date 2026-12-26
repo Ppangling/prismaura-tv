@@ -1,6 +1,6 @@
 import { dismissFeedback, poll, send, sendControl, submitAction } from "../api/client";
 import { commitSourceOrder } from "./sources";
-import { openSheet, closeSheet, openSourceConfig, preferenceChoices, removeSource, requestQueueCenter, requestQueueScrollTop, restoreMainScroll, showHomeShelves, showLyricFallbacks, showPreference, showRadioSources, showSources, showSourceDetail, showSourcePlatformSheet } from "../sheets/modal";
+import { openSheet, closeSheet, openSourceConfig, preferenceChoices, removeSource, requestQueueCenter, requestQueueScrollTop, restoreMainScroll, showHomeShelves, showLyricFallbacks, showPreference, showRadioSources, searchSources, toggleDraftSource, showSourceDetail, showSourcePlatformSheet } from "../sheets/modal";
 import { cloudState, hostName, navigationState, preferencesState, searchState, sessionState, sheetsState, sourcesState } from "../store/state";
 import { $, toast, confirmAction } from "../views/dom";
 import { handleFeedActionExpired, loadAccountFeed, openAccountFeed, openAccountFeedSheet, postFeedAction, renderAccountFeedSheet } from "../views/account-feeds";
@@ -40,6 +40,15 @@ export function bindOverlaysEvents() {
     });
   }
 
+  $("source-reset").addEventListener("click", function(){ toggleDraftSource(""); });
+  $("source-apply").addEventListener("click", function(){
+    var selected = sheetsState.draftSources;
+    if (selected.length === searchSources().length) selected = [];
+    closeSheet();
+    if (selected.length !== searchState.sources.length || selected.some(id => !searchState.sources.includes(id))){
+      changeSearchFilters(searchState.type, selected);
+    }
+  });
   $("sheet-close").addEventListener("click", function(){ closeSheet(); });
   $("sheet").addEventListener("click", function(event){ if (event.target === this) closeSheet(); });
   $("sheet-body").addEventListener("click", function(event){
@@ -397,12 +406,7 @@ export function bindOverlaysEvents() {
     var song = target.closest<HTMLButtonElement>("[data-queue]");
     if (song){ send("queuePlay", JSON.stringify({index:Number(song.getAttribute("data-queue")),key:song.getAttribute("data-queue-key"),entryId:song.getAttribute("data-queue-entry") || ""}), function(){ closeSheet(); poll(); }); return; }
     var source = target.closest<HTMLButtonElement>("[data-search-source]");
-    if (source){
-      var id = source.getAttribute("data-search-source");
-      var selected = searchState.sources;
-      changeSearchFilters(searchState.type, !id ? [] : (selected.includes(id) ? selected.filter(function(item){ return item !== id; }) : selected.concat(id)));
-      showSources();
-    }
+    if (source) toggleDraftSource(source.getAttribute("data-search-source"));
   });
   document.addEventListener("keydown", function(event){
     if (!sheetsState.sheetOpen) return;

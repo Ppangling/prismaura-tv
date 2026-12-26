@@ -109,6 +109,7 @@ export var sheetsState = {
   sheetOpen: false,
   sheetKind: "",
   sheetSourcesSignature: "",
+  draftSources: [] as string[],
   sheetQueueSignature: "",
   sheetReturnFocus: null as FocusTarget | null,
   sheetPreferenceKey: null as ChoicePreferenceKey | null,

@@ -96,6 +96,9 @@ body[data-kbd="true"] .tab:focus-visible{outline:2px solid var(--accent);outline
 #playback-actions label{padding:8px 14px}
 #sheet-body{display:flex;flex-direction:column;gap:5px}
 #sheet-body>*{flex-shrink:0}
+#source-scope-actions{display:flex;gap:10px;padding:12px 4px 0}
+[data-search-source] span{flex:1}
+[data-search-source]:not(.on) .tick{visibility:hidden}
 .sheet-option{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:48px;
   padding:12px 14px;border-radius:12px;border:1px solid transparent;background:transparent;color:var(--fg);
   font-size:15px;overflow-wrap:anywhere;text-align:left;transition:transform .16s,background .16s,border-color .16s}
