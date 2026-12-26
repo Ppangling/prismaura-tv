@@ -33,7 +33,7 @@ internal fun MainActivity.restorePlayback(at: Long, retryPlayback: Boolean, wasP
             return
         }
     }
-    playAt(queueIndex, openPlayer = false, autoplay = autoplay, startAt = at, allowAutoSkip = retryPlayback)
+    playAt(queueIndex, openPlayer = false, autoplay = autoplay, startAt = at, allowAutoSkip = false)
 }
 
 /** Only a cold launch may retry. A pause, queue change or new play request supersedes it. */

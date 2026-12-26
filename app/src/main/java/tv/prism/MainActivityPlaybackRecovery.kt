@@ -730,7 +730,7 @@ internal fun MainActivity.advanceAfterFailureImpl(song: Song, detail: String, au
         return
     }
     playbackPhase = PlaybackPhase.Switching
-    reportPlayback("正在尝试下一首：${song.title}")
+    reportPlayback("「${song.title}」无法播放，正在尝试下一首…")
     val token = ++autoSkipToken
     autoSkipJob?.cancel()
     autoSkipJob = lifecycleScope.launch {

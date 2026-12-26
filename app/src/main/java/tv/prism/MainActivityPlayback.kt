@@ -971,8 +971,8 @@ internal fun MainActivity.togglePlaybackImpl() {
 }
 
 internal fun MainActivity.resumePlaybackImpl() {
-    suppressLaunchAutoSkip = false
     if (updatePendingResolveIntent(true)) return
+    if (playbackPhase == PlaybackPhase.Failed) launchRetryUntil = 0L
     val player = controller ?: run {
         if (playbackPhase == PlaybackPhase.Failed) {
             playbackPhase = PlaybackPhase.Connecting
@@ -985,9 +985,12 @@ internal fun MainActivity.resumePlaybackImpl() {
     ) return
     if (queue.isEmpty()) return
     when {
+        playbackPhase == PlaybackPhase.Failed ->
+            playAt(queueIndex, openPlayer = false, startAt = positionMs, sourceSong = ephemeralSourceOverride(),
+                restart = true, allowAutoSkip = false)
         playbackPhase == PlaybackPhase.Finished || playbackState == Player.STATE_ENDED ->
             playAt(queueIndex, openPlayer = false, sourceSong = ephemeralSourceOverride())
-        playbackPhase == PlaybackPhase.Failed || !ActiveQueue.attempt.accepts(player.currentMediaItem?.mediaId) ||
+        !ActiveQueue.attempt.accepts(player.currentMediaItem?.mediaId) ||
             playbackState == Player.STATE_IDLE ->
             playAt(queueIndex, openPlayer = false, startAt = positionMs, sourceSong = ephemeralSourceOverride())
         else -> player.play()

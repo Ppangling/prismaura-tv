@@ -604,7 +604,8 @@ internal fun MainActivity.connectImpl(retryPlayback: Boolean = false) {
                 resumePendingWasPlaying = false
                 restorePlayback(at, retryPlayback, wasPlaying)
             } else if (retryPlayback && queue.isNotEmpty()) {
-                playAt(queueIndex, openPlayer = false, startAt = positionMs, sourceSong = ephemeralSourceOverride())
+                playAt(queueIndex, openPlayer = false, startAt = positionMs, sourceSong = ephemeralSourceOverride(),
+                    restart = true, allowAutoSkip = false)
             }
             syncListening(player)
             if (ActiveQueue.isActiveHost(hostId)) syncSessionQueueState(player)
