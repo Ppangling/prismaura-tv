@@ -1564,6 +1564,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
             "personalRadar",
             "loginQr",
             "loginMethods",
+            "renewLogin",
         )
     }
 }

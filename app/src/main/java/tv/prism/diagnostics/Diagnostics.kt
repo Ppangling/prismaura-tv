@@ -574,6 +574,7 @@ object DiagnosticsCollector {
         "importSheet",
         "importItem",
         "loginQr",
+        "renewLogin",
         "hotSearch",
         "accountInfo",
         "userPlaylists",
