@@ -90,9 +90,12 @@ internal fun PluginAccountRefreshAction(
     loading: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    renewing: Boolean = false,
 ) {
     val compact = LocalSettingsPanelWidth.current < 420.dp || LocalPrismViewport.current.isCompactBody
     val label = when {
+        renewing && compact -> "续期中"
+        renewing -> "续期中…"
         loading && compact -> "检查中"
         loading -> "检查中…"
         compact -> "刷新"
@@ -120,6 +123,9 @@ internal fun PluginAccountCard(
     nowMs: Long,
     refreshAction: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    /* 手动刷新时顺带续期的两个临时状态：renewing 表示正在换票，renewLabel 是 10 秒后自动消失的结果提示 */
+    renewing: Boolean = false,
+    renewLabel: String? = null,
 ) {
     val c = LocalPrismColors.current
     val compactCard = LocalSettingsPanelWidth.current < 420.dp || LocalPrismViewport.current.isCompactBody
@@ -146,9 +152,11 @@ internal fun PluginAccountCard(
         }
     val subtitleParts = buildList {
         if (accountId.isNotBlank()) add("ID $accountId")
-        if (loading && info != null) add("正在刷新…")
+        if (renewing) add("正在续期凭据…")
+        else if (loading && info != null) add("正在刷新…")
         else if (checkedLabel.isNotBlank()) add(checkedLabel)
         else if (info == null && !loading) add("点击右侧按钮检查当前账号状态")
+        if (renewLabel != null) add(renewLabel)
     }
     Column(
         modifier.fillMaxWidth()
