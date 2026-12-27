@@ -412,7 +412,15 @@ class Plugins(private val context: Context, val client: PluginClient) {
             if (old == null && named.isNotEmpty()) {
                 SyncResult("发现同名音源「${incoming.displayName}」，请选择覆盖或并存安装", replacements = listOf(PluginReplacement(named, incoming)))
             } else {
-                val safetyIssue = old?.let { updateSafetyIssue(it, incoming, downloadedFromUrl) }
+                val allowManifestHostSwitch = old != null &&
+                    old.subscriptionManaged &&
+                    incoming.subscriptionManaged &&
+                    manifestUrls != null &&
+                    old.origin == origin &&
+                    downloadedFromUrl != null &&
+                    downloadedFromUrl in manifestUrls &&
+                    runCatching { downloadedFromUrl.trim().toHttpUrl().isHttps }.getOrDefault(false)
+                val safetyIssue = old?.let { updateSafetyIssue(it, incoming, downloadedFromUrl, allowManifestHostSwitch) }
                 if (old != null && safetyIssue != null) {
                     SyncResult(
                         "音源「${old.displayName}」${safetyIssue}，已保留原音源等待手动确认",
@@ -521,7 +529,12 @@ class Plugins(private val context: Context, val client: PluginClient) {
         return !prev.isHttps && next.isHttps && prev.port == 80 && next.port == 443
     }
 
-    private fun updateSafetyIssue(old: Plugin, incoming: Plugin, downloadedFromUrl: String?): String? {
+    private fun updateSafetyIssue(
+        old: Plugin,
+        incoming: Plugin,
+        downloadedFromUrl: String?,
+        allowManifestHostSwitch: Boolean = false,
+    ): String? {
         val newSrcUrl = incoming.metadata.optString("srcUrl").trim()
             .takeIf { it.isNotBlank() }
             ?.let { incoming.updateUrl }
@@ -550,7 +563,7 @@ class Plugins(private val context: Context, val client: PluginClient) {
             val newHost = runCatching { newSrcUrl.toHttpUrl().host }.getOrDefault(newSrcUrl)
             return "插件 srcUrl 切换到了不同来源（$newHost）"
         }
-        if (downloadedFromUrl != null && baselineUrls.isNotEmpty() && baselineUrls.none { isSameOriginOrUpgrade(it, downloadedFromUrl) }) {
+        if (!allowManifestHostSwitch && downloadedFromUrl != null && baselineUrls.isNotEmpty() && baselineUrls.none { isSameOriginOrUpgrade(it, downloadedFromUrl) }) {
             val newHost = runCatching { downloadedFromUrl.toHttpUrl().host }.getOrDefault(downloadedFromUrl)
             return "更新来源切换到了不同主机（$newHost）"
         }
