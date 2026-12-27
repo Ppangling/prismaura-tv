@@ -999,7 +999,10 @@ internal fun rememberPointerHoverState(): Pair<Boolean, Modifier> {
 }
 
 @Composable internal fun Modifier.auraFocus(
-    shape: RoundedCornerShape = PrismCardShape, scale: Float = CARD_FOCUS_SCALE, ring: Color? = null,
+    shape: RoundedCornerShape = PrismCardShape,
+    scale: Float = CARD_FOCUS_SCALE,
+    ring: Color? = null,
+    outset: Dp = 0.dp,
 ): Modifier {
     val c = LocalPrismColors.current
     val tier = LocalAuraVisualTier.current
@@ -1034,7 +1037,10 @@ internal fun rememberPointerHoverState(): Pair<Boolean, Modifier> {
         .onFocusChanged { focused = it.isFocused }
         .then(zoomModifier)
         .drawWithContent {
-            val radius = CornerRadius(shape.topStart.toPx(size, this))
+            val outsetPx = outset.toPx()
+            val frameTopLeft = Offset(-outsetPx, -outsetPx)
+            val frameSize = Size(size.width + outsetPx * 2f, size.height + outsetPx * 2f)
+            val radius = CornerRadius(shape.topStart.toPx(size, this) + outsetPx)
             val washAmount = when {
                 activeFocus -> 1f
                 anchoredFocus -> 0.32f
@@ -1044,6 +1050,8 @@ internal fun rememberPointerHoverState(): Pair<Boolean, Modifier> {
             if (washAmount > 0.005f) {
                 drawRoundRect(
                     color = c.focus.copy(alpha = washAmount * if (c.isLight) 0.055f else 0.075f),
+                    topLeft = frameTopLeft,
+                    size = frameSize,
                     cornerRadius = radius,
                 )
             }
@@ -1052,8 +1060,8 @@ internal fun rememberPointerHoverState(): Pair<Boolean, Modifier> {
                 val stroke = 1.dp.toPx()
                 drawRoundRect(
                     color = ringColor.copy(alpha = .24f),
-                    topLeft = Offset(stroke / 2f, stroke / 2f),
-                    size = Size(size.width - stroke, size.height - stroke),
+                    topLeft = Offset(frameTopLeft.x + stroke / 2f, frameTopLeft.y + stroke / 2f),
+                    size = Size(frameSize.width - stroke, frameSize.height - stroke),
                     cornerRadius = radius,
                     style = Stroke(stroke),
                 )
@@ -1064,16 +1072,16 @@ internal fun rememberPointerHoverState(): Pair<Boolean, Modifier> {
                     val haloStroke = 1.5.dp.toPx()
                     drawRoundRect(
                         color = ringColor.copy(alpha = if (c.isLight) 0.09f else 0.11f),
-                        topLeft = Offset(-haloPad, -haloPad),
-                        size = Size(size.width + haloPad * 2f, size.height + haloPad * 2f),
+                        topLeft = Offset(frameTopLeft.x - haloPad, frameTopLeft.y - haloPad),
+                        size = Size(frameSize.width + haloPad * 2f, frameSize.height + haloPad * 2f),
                         cornerRadius = CornerRadius(radius.x + haloPad),
                         style = Stroke(haloStroke),
                     )
                 }
                 drawRoundRect(
                     color = ringColor.copy(alpha = if (tier == AuraVisualTier.Lite) 1f else 0.96f),
-                    topLeft = Offset(stroke / 2f, stroke / 2f),
-                    size = Size(size.width - stroke, size.height - stroke),
+                    topLeft = Offset(frameTopLeft.x + stroke / 2f, frameTopLeft.y + stroke / 2f),
+                    size = Size(frameSize.width - stroke, frameSize.height - stroke),
                     cornerRadius = radius,
                     style = Stroke(stroke),
                 )
