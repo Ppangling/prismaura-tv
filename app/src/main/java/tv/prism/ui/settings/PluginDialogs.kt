@@ -590,7 +590,7 @@ internal fun PrismInfoDialog(
                 .then(
                     if (!focusClose || scrollable) {
                         Modifier.focusRequester(bodyFocus)
-                            .auraFocus(RoundedCornerShape(12.dp), scale = 1f)
+                            .auraFocus(RoundedCornerShape(18.dp), scale = 1f)
                             .onPreviewKeyEvent { event ->
                                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                 val direction = when {
@@ -611,6 +611,7 @@ internal fun PrismInfoDialog(
                                 true
                             }
                             .focusable()
+                            .padding(10.dp)
                     } else Modifier
                 ),
         ) {
