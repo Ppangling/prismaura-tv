@@ -125,6 +125,7 @@ internal fun rememberPrismPlayerStageMetrics(
     priorityStatusHeadline: String = "",
     priorityStatusHasIndicator: Boolean = false,
     hasPlaybackStatusStage: Boolean = false,
+    reserveStreamTitle: Boolean = false,
 ): PrismPlayerStageMetrics {
     val innerW = if (insetStart == 0.dp && insetEnd == 0.dp) w else (w - insetStart - insetEnd).coerceAtLeast(240.dp)
     val innerH = if (insetTop == 0.dp && insetBottom == 0.dp) h else (h - insetTop - insetBottom).coerceAtLeast(180.dp)
@@ -234,7 +235,7 @@ internal fun rememberPrismPlayerStageMetrics(
     )
     val lockupText = remember(
         measurer, density, title, artistName, qualityText, sourceLabel,
-        priorityStatusHeadline, priorityStatusHasIndicator, textMax, compactIdentity, centeredCover, centeredTitleTypo,
+        priorityStatusHeadline, priorityStatusHasIndicator, reserveStreamTitle, textMax, compactIdentity, centeredCover, centeredTitleTypo,
     ) {
         with(density) {
             val constraints = Constraints(maxWidth = textMax.roundToPx())
@@ -264,7 +265,9 @@ internal fun rememberPrismPlayerStageMetrics(
                 val textWidth = measurer.measure(priorityStatusHeadline, style, maxLines = 2, constraints = constraints).size.width
                 textWidth + (if (priorityStatusHasIndicator) 14.dp else 4.dp).roundToPx()
             } else 0
-            maxOf(titleWidth.toDp(), (artistWidth + sourceWidth).toDp(), pillWidth.toDp(), statusWidth.toDp(), 148.dp).coerceAtMost(textMax)
+            // Reserve a stable line for changing ICY titles without shifting the cover on every update.
+            val minWidth = if (reserveStreamTitle && centeredCover) textMax * .72f else 148.dp
+            maxOf(titleWidth.toDp(), (artistWidth + sourceWidth).toDp(), pillWidth.toDp(), statusWidth.toDp(), minWidth).coerceAtMost(textMax)
         }
     }
     val identityMargin = if (carHorizontalSplit) {

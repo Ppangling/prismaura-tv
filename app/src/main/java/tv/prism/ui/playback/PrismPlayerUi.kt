@@ -134,6 +134,7 @@ internal fun PrismPlayer(
     playerIdleMinutes: Int = 0,
     playerIdleAction: String = "gallery",
     seekRevision: Int = 0,
+    streamTitle: String = "",
 ) = ProvideAuraFrameClock(active = visible) {
     val motion = LocalAuraMotion.current
     val deviceProfile = LocalDeviceProfile.current
@@ -358,7 +359,7 @@ internal fun PrismPlayer(
         else -> phase.message
     }
     val stageStatus = remember(
-        song?.title, phase, playing, playbackDetail, lyricPending, lyricStatus, isPlaybackStatusStage,
+        song?.title, phase, playing, playbackDetail, lyricPending, lyricStatus, isPlaybackStatusStage, streamTitle,
     ) {
         resolvePlayerStageStatus(
             song = song,
@@ -368,6 +369,7 @@ internal fun PrismPlayer(
             lyricPending = lyricPending,
             lyricStatus = lyricStatus,
             includePlaybackMessages = isPlaybackStatusStage,
+            streamTitle = streamTitle,
         )
     }
     val needsAttention = phase.holdControls
@@ -651,6 +653,7 @@ internal fun PrismPlayer(
             priorityStatusHeadline = if (stageStatus.isPlaybackPriority) stageStatus.headline else "",
             priorityStatusHasIndicator = stageStatus.tone == PlayerStatusTone.Loading,
             hasPlaybackStatusStage = isPlaybackStatusStage,
+            reserveStreamTitle = duration < 0,
         )
         LaunchedEffect(metrics.effectiveShowLyricPane) {
             stageLyricPaneVisible = metrics.effectiveShowLyricPane
@@ -964,6 +967,7 @@ internal fun PrismPlayer(
             artistName = artistName,
             albumName = albumName,
             stream = stream,
+            streamTitle = streamTitle,
             playingTier = playingTier,
             lyrics = lyrics,
             lyricStatus = lyricStatus,

@@ -1,6 +1,9 @@
 package tv.prism.playback
 
 import android.os.Bundle
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.media3.common.MediaItem
 import androidx.media3.session.SessionCommand
 import java.util.UUID
@@ -28,8 +31,17 @@ internal val playbackLoudnessConfigCommand = SessionCommand("tv.prism.playback.L
 internal val playbackLoudnessStatusCommand = SessionCommand("tv.prism.playback.LOUDNESS_STATUS", Bundle.EMPTY)
 
 internal class PlaybackAttempt {
-    var item: MediaItem? = null
+    var streamTitle by mutableStateOf("")
         private set
+    var item: MediaItem? = null
+        private set(value) {
+            if (field?.mediaId != value?.mediaId) streamTitle = ""
+            field = value
+        }
+
+    fun updateStreamTitle(extras: Bundle) {
+        if (accepts(extras.getString(ICY_MEDIA_ID))) streamTitle = extras.getString(ICY_TITLE).orEmpty()
+    }
 
     fun begin(source: MediaItem): MediaItem =
         source.buildUpon().setMediaId(UUID.randomUUID().toString()).build().also { item = it }

@@ -132,6 +132,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
         personalRadarSource: String = "",
         personalRadarLoading: Boolean = false,
         queueEntryIds: List<String> = emptyList(),
+        streamTitle: String = "",
     ) {
         val song = queue.getOrNull(queueIndex)
         val cursor = order.indexOf(queueIndex).coerceAtLeast(0)
@@ -254,6 +255,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             .put("quality", quality)
             .put("qualityLabel", audioQualityLabel(quality))
             .put("streamFormat", streamFormat)
+            .put("streamTitle", streamTitle)
             .put("mode", mode)
             .put("radioActive", radioActive)
             .put("personalRadarActive", personalRadarActive)

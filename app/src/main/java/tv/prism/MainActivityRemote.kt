@@ -488,6 +488,7 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
     val durationSnap = if (activeMvActive) mvState?.duration ?: 0L else timelineDurationMs
     val qualitySnap = playingQuality.ifBlank { if (playbackPhase.loading) "" else tierFor(stream) }
     val streamFormatSnap = streamFormat
+    val streamTitleSnap = if (activeMvActive) "" else liveStreamTitle
     val modeSnap = playMode.id
     val radioActiveSnap = ActiveQueue.radio
     val favoriteSnap = current != null && libraryState.favorites.any { it.key == current.key }
@@ -620,7 +621,8 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
                 playback(
                     queue = queueSnap, queueIndex = queueIndexSnap, order = order, offset = offsetSnap,
                     stream = stream, playing = playingSnap, position = positionSnap, duration = durationSnap,
-                    quality = qualitySnap, streamFormat = streamFormatSnap, mode = modeSnap, radioActive = radioActiveSnap,
+                    quality = qualitySnap, streamFormat = streamFormatSnap, streamTitle = streamTitleSnap,
+                    mode = modeSnap, radioActive = radioActiveSnap,
                     favorite = favoriteSnap, qualities = qualities, phase = phaseSnap, advancing = advancingSnap,
                     seekable = seekableSnap, hasMv = hasMvSnap, mvActive = activeMvActive,
                     mvTitle = mvTitleSnap, mvArtist = mvArtistSnap, mvSongKey = mvSongKeySnap,

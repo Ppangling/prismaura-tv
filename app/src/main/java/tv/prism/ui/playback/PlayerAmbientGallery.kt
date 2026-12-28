@@ -119,6 +119,7 @@ internal fun AmbientGallery(
     onPrevious: (() -> Unit)? = null,
     onNext: (() -> Unit)? = null,
     touchUi: Boolean? = null,
+    streamTitle: String = "",
 ) = ProvideAuraFrameClockIfAbsent(active = true) {
     val c = LocalPrismColors.current
     val style = galleryStyleOf(galleryStyle)
@@ -180,7 +181,7 @@ internal fun AmbientGallery(
     }
     val artistName = song?.artist.orEmpty().takeIf { it.isNotBlank() && it != "未知歌手" }.orEmpty()
     val albumName = song?.album.orEmpty().takeIf { it.isNotBlank() && it != song?.title }.orEmpty()
-    val currentLyric = lyrics.getOrNull(active)?.text.orEmpty().trim()
+    val currentLyric = if (lyrics.isEmpty()) streamTitle else lyrics.getOrNull(active)?.text.orEmpty().trim()
 
     val density = LocalDensity.current
     val safePad = safeInsets?.asPaddingValues()
@@ -291,7 +292,7 @@ internal fun AmbientGallery(
                         artistName = artistName,
                         albumName = albumName,
                         currentLyric = currentLyric,
-                        hasLyrics = lyrics.isNotEmpty(),
+                        hasLyrics = lyrics.isNotEmpty() || streamTitle.isNotBlank(),
                         lyricStatus = lyricStatus,
                         playing = playing,
                         phase = phase,

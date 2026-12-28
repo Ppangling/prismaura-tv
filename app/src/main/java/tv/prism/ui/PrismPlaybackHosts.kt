@@ -309,6 +309,7 @@ internal fun MainActivity.PrismFullscreenPlayerHost(
                             playbackDetail,
                             streamFormat,
                             streamSeekable = streamSeekable,
+                            streamTitle = liveStreamTitle,
                             playbackSource = streamSong,
                             onOtherSources = if (song != null && canChooseSource) {
                                 { openPlayerSources(song, overlays) }

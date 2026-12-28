@@ -168,7 +168,7 @@
 
 | 实体类型 | 常用字段 | 说明 |
 | --- | --- | --- |
-| 歌曲 (`MusicItem`) | `id`、`title`、`artist`、`album`、`artwork`、`duration`（**秒**）、`alias?`、`qualities?`、`url?`、`rawLrc?`、`lrc?` | Prism 约定：没有固定结束时间的直播流将 `duration` 设为负数，播放器显示 `LIVE`，隐藏计时和进度滑块，禁用跳转，重新连接时从直播默认位置开始。未知时长使用 `0` 或省略。封面兼容 `coverImg` 回退；可选 Prism 字段见 §4.3 / §4.4 |
+| 歌曲 (`MusicItem`) | `id`、`title`、`artist`、`album`、`artwork`、`duration`（**秒**）、`alias?`、`qualities?`、`url?`、`rawLrc?`、`lrc?` | Prism 约定：没有固定结束时间的直播流将 `duration` 设为负数，播放器显示 `LIVE`，隐藏计时和进度滑块，禁用跳转，重新连接时从直播默认位置开始。直播流提供 ICY `StreamTitle` 时，播放页和手机遥控会随播更新节目标题，队列和收藏保留原台名。未知时长使用 `0` 或省略。封面兼容 `coverImg` 回退；可选 Prism 字段见 §4.3 / §4.4 |
 | 歌手 (`Entity`) | `id`、`name`、`avatar`、`description`、`fans?`、`worksNum?` | 展示名兼容 `title` / `name` |
 | 专辑 (`Entity`) | `id`、`title`、`artist`、`artwork`、`date`、`worksNum`、`description` | 封面兼容 `coverImg` 回退 |
 | 歌单 (`Entity`) | `id`、`title`、`artwork`、`description`、`worksNum` | 封面兼容 `coverImg` 回退；缺失字段不展示、不伪造 |
@@ -217,7 +217,7 @@
 
 原曲优先调用 `getLyric(song)`。方法缺失、调用失败或没有可用歌词时，可回退到原曲内嵌的 `song.rawLrc` 或 `song.lrc` 文本。插件需自行下载歌词文件并返回正文。
 
-直播流（`duration < 0`）仅自动读取当前插件提供的歌词或内嵌歌词，不用台名向其他音源搜索歌词。手动搜索仍然可用。
+直播流（`duration < 0`）仅自动读取当前插件提供的歌词或内嵌歌词，不用台名或 ICY 节目标题向其他音源搜索歌词。手动搜索仍然可用。
 
 **歌词搜索**采用 [MusicFree 的搜索协议](https://musicfree.catcat.work/plugin/protocol.html#搜索-search)。插件需同时提供 `search` 和 `getLyric`，并**在 `supportedSearchType` 中显式包含 `'lyric'`**（未声明 `supportedSearchType` 的旧插件不会参与歌词搜索）。此类型用于播放中的歌词选择，普通搜索和热搜分类保持不变。
 

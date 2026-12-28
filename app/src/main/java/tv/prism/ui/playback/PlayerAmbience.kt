@@ -72,6 +72,7 @@ import tv.prism.ui.widgets.SongVinylDisc
 import tv.prism.ui.widgets.vinylRotation
 import tv.prism.ui.widgets.calibrateAmbienceColor
 import tv.prism.ui.widgets.decorativeMotionFps
+import tv.prism.ui.widgets.focusedMarquee
 import tv.prism.ui.widgets.headlineVisualUnits
 import tv.prism.ui.widgets.isMonoPalette
 import tv.prism.ui.widgets.rememberAmbience
@@ -176,6 +177,7 @@ internal fun resolvePlayerStageStatus(
     lyricPending: Boolean,
     lyricStatus: LyricStatus,
     includePlaybackMessages: Boolean = true,
+    streamTitle: String = "",
 ): PlayerStageStatus = when {
     phase == PlaybackPhase.Failed -> {
         if (!includePlaybackMessages) {
@@ -211,6 +213,11 @@ internal fun resolvePlayerStageStatus(
         }
     }
     !playing -> PlayerStageStatus()
+    streamTitle.isNotBlank() -> PlayerStageStatus(
+        headline = streamTitle,
+        accessibilityText = "正在播出，$streamTitle",
+        tone = PlayerStatusTone.Quiet,
+    )
     lyricPending -> PlayerStageStatus()
     else -> {
         val caption = resolveQuietLyricCaption(song, lyricStatus)
@@ -358,7 +365,7 @@ internal fun QuietListeningPill(
             letterSpacing = 1.2.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.semantics { contentDescription = caption.accessibilityText },
+            modifier = Modifier.focusedMarquee(playing).semantics { contentDescription = caption.accessibilityText },
         )
     }
 }

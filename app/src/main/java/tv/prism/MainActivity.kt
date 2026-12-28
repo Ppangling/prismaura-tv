@@ -340,6 +340,12 @@ class MainActivity : ComponentActivity() {
     internal var positionMs by mutableLongStateOf(0L)
     internal var streamSeekable by mutableStateOf(false)
     internal var durationMs by mutableLongStateOf(0L)
+    internal val liveStreamTitle: String
+        get() {
+            if (!playing || playbackPhase != PlaybackPhase.Ready || timelineDurationMs >= 0) return ""
+            val title = ActiveQueue.attempt.streamTitle
+            return if (title.equals(playbackSong()?.title, ignoreCase = true)) "" else title
+        }
 
     // A live HLS window can have a positive length. Only expose a finite timeline for tracks.
     internal val timelineDurationMs: Long

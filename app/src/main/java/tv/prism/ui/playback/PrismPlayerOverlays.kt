@@ -43,6 +43,7 @@ internal fun PrismPlayerOverlays(
     playingTier: String,
     lyrics: List<LyricLine>,
     lyricStatus: LyricStatus,
+    streamTitle: String,
     showLyricPane: Boolean,
     lyricReader: LazyListState?,
     lyricManualScrollTick: Int,
@@ -158,6 +159,7 @@ internal fun PrismPlayerOverlays(
             scaleOut(tween(if (motion) 300 else 0, easing = FastOutSlowInEasing), targetScale = 1.025f),
     ) {
         Immersion(
+            streamTitle = streamTitle,
             song = song, lyrics = lyrics, lyricStatus = lyricStatus, showLyricPane = showLyricPane,
             plainReader = lyricReader,
             externalScrollTick = lyricManualScrollTick,
@@ -191,6 +193,7 @@ internal fun PrismPlayerOverlays(
             scaleOut(tween(if (motion) 280 else 0, easing = FastOutSlowInEasing), targetScale = 1.018f),
     ) {
         AmbientGallery(
+            streamTitle = streamTitle,
             song = song, lyrics = lyrics, lyricStatus = lyricStatus, active = active,
             clock = transportClock, duration = duration,
             playing = playing, phase = phase,

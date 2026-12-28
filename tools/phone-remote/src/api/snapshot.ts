@@ -190,6 +190,7 @@ export interface RemoteSnapshot {
   quality: string;
   qualityLabel: string;
   streamFormat: string;
+  streamTitle?: string;
   mode: string;
   radioActive: boolean;
   personalRadarActive: boolean;

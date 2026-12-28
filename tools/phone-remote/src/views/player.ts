@@ -374,13 +374,16 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
     }
     var artist = (inMv ? s.mvArtist : s.artist) || "";
     $("artist").textContent = artist;
+    var streamTitle = !inMv && s.duration < 0 ? s.streamTitle || "" : "";
+    $("stream-title").hidden = !streamTitle;
+    $("stream-title").textContent = streamTitle;
     if (!previous || previous.mvActive !== s.mvActive || previous.source !== s.source || previous.platformIcon !== s.platformIcon){
       $("track-source").innerHTML = inMv || !s.source ? "" : platformIcon(s.platformIcon) + esc(s.source);
     }
     $("eyebrow").hidden = !inMv && s.playing && s.playbackPhase === "Ready" && !s.playbackMessage;
     $("mini-title").textContent = displayTitle;
     $("mini-open").setAttribute("aria-label", displayTitle + (party ? "，查看点歌队列" : "，返回播放页"));
-    $("mini-artist").textContent = party ? "查看点歌队列" : [artist, inMv && "MV"].filter(Boolean).join(" · ");
+    $("mini-artist").textContent = party ? "查看点歌队列" : streamTitle || [artist, inMv && "MV"].filter(Boolean).join(" · ");
     $("mini-play").hidden = party;
     $("mini-queue").hidden = inMv && !party;
     $("mini-queue").setAttribute("aria-label", party ? "点歌队列" : "播放队列");

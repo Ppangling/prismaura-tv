@@ -652,6 +652,7 @@ internal fun Immersion(
     touchUi: Boolean? = null,
     plainReader: LazyListState? = null,
     externalScrollTick: Int = 0,
+    streamTitle: String = "",
 ) {
     val c = LocalPrismColors.current
     val tier = LocalAuraVisualTier.current
@@ -669,7 +670,7 @@ internal fun Immersion(
     } else Modifier
     val isLight = c.background.luminance() > .5f
     val (shiftX, shiftY) = rememberOledPixelShift(oledPixelShift, motion)
-    val showLyricNote = !showLyricPane && lyricStatus != LyricStatus.Loading
+    val showLyricNote = !showLyricPane && (streamTitle.isNotBlank() || lyricStatus != LyricStatus.Loading)
     // Gently spotlight the top-left track title for 3s when a new track starts in dimmed immersion.
     val trackSpotlight = rememberTrackSpotlight(song?.key, holdMs = 3_000L)
     val identityAlpha by animateFloatAsState(
@@ -809,7 +810,7 @@ internal fun Immersion(
         }) {
             val edgePadX = if (stageW < 460.dp) 16.dp else 32.dp
             if (showLyricNote) {
-                val immersionStatus = remember(song?.title, lyricStatus, phase, playing) {
+                val immersionStatus = remember(song?.title, lyricStatus, phase, playing, streamTitle) {
                     resolvePlayerStageStatus(
                         song = song,
                         phase = phase,
@@ -818,6 +819,7 @@ internal fun Immersion(
                         lyricPending = false,
                         lyricStatus = lyricStatus,
                         includePlaybackMessages = false,
+                        streamTitle = streamTitle,
                     )
                 }
                 val quietBreathing = immersionStatus.isQuietBreathing

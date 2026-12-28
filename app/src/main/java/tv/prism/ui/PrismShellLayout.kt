@@ -146,7 +146,7 @@ internal fun MainActivity.PrismShellLayout(
         activeMv == null
     val shellPlaying = (if (resolving?.isActive == true) effectivePlayIntent() else playing) &&
         !playerOpen && activeMv == null
-    val miniStatusText = roomMiniPlaybackStatus(playbackPhase)
+    val miniStatusText = roomMiniPlaybackStatus(playbackPhase).ifBlank { liveStreamTitle }
     val errorMessage = pluginsError ?: libraryError
     val inSubPage = when (page) {
         "discover" -> browseItem != null || discoverySession.chartSelection != null

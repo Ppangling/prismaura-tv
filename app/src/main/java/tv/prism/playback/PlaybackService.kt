@@ -906,6 +906,7 @@ class PlaybackService : MediaSessionService() {
                 val codecs = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
                 if (MimeTypes.isAudio(mime)) codecs.sortedBy { !it.softwareOnly } else codecs
             }
+        var icy = Bundle.EMPTY
         val player = ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(mediaSourceFactory)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -914,6 +915,7 @@ class PlaybackService : MediaSessionService() {
         currentPlayerRef = player
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                icy = Bundle.EMPTY
                 currentSourceLoudness = (mediaItem?.localConfiguration?.tag as? PlaybackSourceConfig)?.loudness
                     ?: sourceLoudnessStore.lookup(mediaItem)
                 currentContainerLoudness = null
@@ -997,6 +999,8 @@ class PlaybackService : MediaSessionService() {
             override fun onConnect(session: MediaSession, controller: ControllerInfo): MediaSession.ConnectionResult {
                 val builder = MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
                 if (controller.uid != applicationInfo.uid) return builder.build()
+                // A new activity may attach between two ICY updates.
+                builder.setSessionExtras(icy)
                 val defaults = builder.build()
                 return builder
                     .setAvailableSessionCommands(
@@ -1078,6 +1082,19 @@ class PlaybackService : MediaSessionService() {
                     session.connectedControllers.filter { it.uid == applicationInfo.uid }.forEach {
                         session.sendCustomCommand(it, playbackAttemptCommand, data)
                     }
+                }
+            }
+
+            override fun onMetadata(eventTime: AnalyticsListener.EventTime, metadata: Metadata) {
+                val title = metadata.icyStreamTitle() ?: return
+                if (eventTime.windowIndex !in 0 until eventTime.timeline.windowCount) return
+                val item = eventTime.timeline.getWindow(eventTime.windowIndex, window).mediaItem
+                if (item.mediaId != player.currentMediaItem?.mediaId) return
+                if (title == icy.getString(ICY_TITLE)) return
+                icy = icyExtras(item.mediaId, title)
+                val liveSession = session ?: return
+                liveSession.connectedControllers.filter { it.uid == applicationInfo.uid }.forEach {
+                    liveSession.setSessionExtras(it, icy)
                 }
             }
 

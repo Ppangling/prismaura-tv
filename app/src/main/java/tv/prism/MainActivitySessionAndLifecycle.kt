@@ -541,6 +541,12 @@ internal fun MainActivity.connectImpl(retryPlayback: Boolean = false) {
     val appContext = applicationContext
     val future = MediaController.Builder(appContext, SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java)))
         .setListener(object : MediaController.Listener {
+            override fun onExtrasChanged(controller: MediaController, extras: Bundle) {
+                if (activity.controller === controller && ActiveQueue.isActiveHost(hostId)) {
+                    ActiveQueue.attempt.updateStreamTitle(extras)
+                }
+            }
+
             override fun onDisconnected(controller: MediaController) {
                 if (isDestroyed || isFinishing || activity.controller !== controller) return
                 pauseListening()
@@ -577,7 +583,10 @@ internal fun MainActivity.connectImpl(retryPlayback: Boolean = false) {
                 playbackDetail = ""
             }
             player.addListener(listener)
-            if (ActiveQueue.isActiveHost(hostId)) syncSessionQueueState(player)
+            if (ActiveQueue.isActiveHost(hostId)) {
+                ActiveQueue.attempt.updateStreamTitle(player.sessionExtras)
+                syncSessionQueueState(player)
+            }
             syncSessionLoudnessConfig(player)
             streamSeekable = player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
             playing = player.playWhenReady
