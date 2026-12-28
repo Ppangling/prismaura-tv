@@ -82,6 +82,7 @@ internal fun MainActivity.installStream(
     source: MediaItem,
     at: Long,
     songKey: String = loadedKey.ifBlank { queue.getOrNull(queueIndex)?.key.orEmpty() },
+    streamSong: Song? = playbackSong(),
 ): String {
     clearPreload(player)
     seekHold.clear()
@@ -89,10 +90,11 @@ internal fun MainActivity.installStream(
     val item = ActiveQueue.attempt.begin(source)
     playbackState = Player.STATE_BUFFERING
     playbackActive = false
-    positionMs = at
+    val live = streamSong?.hasLiveDuration == true
+    positionMs = if (live) 0L else at
     stallWatchdog.reset(songKey, item.mediaId, clearRetries = false)
     if (playbackPhase != PlaybackPhase.Switching) playbackPhase = PlaybackPhase.Buffering
-    player.setMediaItem(item, at)
+    if (live) player.setMediaItem(item) else player.setMediaItem(item, at)
     return item.mediaId
 }
 
@@ -113,6 +115,7 @@ internal fun MainActivity.resetStreamImpl(player: Player?, pause: Boolean = true
 }
 
 internal fun MainActivity.trustedPositionImpl(player: Player? = controller): Long {
+    if (timelineDurationMs < 0) return 0L
     val p = player ?: return positionMs
     if (resumePending >= 0 || playbackPhase.holdControls ||
         !ActiveQueue.attempt.accepts(p.currentMediaItem?.mediaId) ||
@@ -248,7 +251,7 @@ internal fun MainActivity.finishCurrentTrack() {
         ActiveQueue.radio -> step(1)
         playMode == PlaybackMode.REPEAT_ONE -> {
             val player = controller
-            if (player != null && ActiveQueue.attempt.accepts(player.currentMediaItem?.mediaId) &&
+            if (player != null && timelineDurationMs >= 0 && ActiveQueue.attempt.accepts(player.currentMediaItem?.mediaId) &&
                 player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) &&
                 player.isCurrentMediaItemSeekable
             ) {
@@ -269,7 +272,7 @@ internal fun MainActivity.finishCurrentTrack() {
                 })
         ) -> step(1)
         playMode == PlaybackMode.SEQUENTIAL && queueIndex == queue.lastIndex -> {
-            positionMs = durationMs
+            positionMs = timelineDurationMs.coerceAtLeast(0L)
             playbackPhase = PlaybackPhase.Finished
             controller?.pause()
             playing = false
@@ -324,7 +327,7 @@ internal fun MainActivity.checkPlaybackStall(player: Player) {
 internal fun MainActivity.recoverFromStall(player: Player, id: String, resumeAtMs: Long, escalate: Boolean) {
     val original = queue.getOrNull(queueIndex) ?: return
     val streamSong = playbackSong() ?: original
-    positionMs = resumeAtMs
+    positionMs = if (streamSong.hasLiveDuration) 0L else resumeAtMs
     if (player.playWhenReady && waitForPlaybackNetwork(original, positionMs)) return
     if (!escalate) {
         if (original.pluginId == "local") {
@@ -590,7 +593,10 @@ internal fun MainActivity.continueRecoveryImpl(pass: PlaybackRecovery, startAt: 
                     var started = false
                     var preparationFailure: Exception? = null
                     try {
-                        pass.mediaId = installStream(player, audioMediaItem(original, stream.source, stream.quality, stream.song), pass.position, songKey = original.key)
+                        pass.mediaId = installStream(
+                            player, audioMediaItem(original, stream.source, stream.quality, stream.song),
+                            pass.position, songKey = original.key, streamSong = stream.song,
+                        )
                         player.prepare()
                         if (pass.autoplay && activeMv == null) player.play()
                         val duration = withTimeoutOrNull(SourceRecovery.PREPARE_MS) { ready.await() }
@@ -625,7 +631,7 @@ internal fun MainActivity.continueRecoveryImpl(pass: PlaybackRecovery, startAt: 
                         return@withTimeoutOrNull false
                     }
                     if (started) {
-                        positionMs = pass.position
+                        positionMs = if (stream.song.hasLiveDuration) 0L else pass.position
                         playbackPhase = PlaybackPhase.Ready
                         loadedKey = original.key
                         saveReadyResume()

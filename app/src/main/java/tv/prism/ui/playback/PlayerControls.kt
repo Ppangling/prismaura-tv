@@ -390,6 +390,7 @@ internal fun PlayerQuietBackButton(
 
 @Composable
 internal fun ClockText(clock: State<Long>, duration: Long, forward: Boolean) {
+    if (forward && duration < 0) return
     val c = LocalPrismColors.current
     val viewport = LocalPrismViewport.current
     val spacious = !viewport.isCompactWidth && !viewport.isShortHeight
@@ -397,7 +398,7 @@ internal fun ClockText(clock: State<Long>, duration: Long, forward: Boolean) {
         derivedStateOf(structuralEqualityPolicy()) { (if (forward) clock.value.coerceAtLeast(0) else duration) / 1000 }
     }
     Text(
-        formatPlayerClock(seconds * 1000),
+        if (duration < 0) "LIVE" else formatPlayerClock(seconds * 1000),
         color = c.foreground.copy(alpha = if (spacious) .82f else .72f),
         fontSize = if (spacious) 14.sp else 12.sp,
         fontFamily = FontFamily.SansSerif,

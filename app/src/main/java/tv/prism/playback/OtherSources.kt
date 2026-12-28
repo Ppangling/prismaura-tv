@@ -19,7 +19,7 @@ internal fun alternateSongSources(
     pinnedCounts: Map<String, Int> = emptyMap(),
     searchLatencies: Map<String, Long> = emptyMap(),
 ): List<Plugin> {
-    if (!sameRecordingIdentity(song, song)) return emptyList()
+    if (song.hasLiveDuration || !sameRecordingIdentity(song, song)) return emptyList()
     val eligible = plugins.filter { plugin ->
         val types = plugin.metadata.optJSONArray("supportedSearchType")
         plugin.id != song.pluginId && plugin.enabled && plugin.capabilities.has("search") &&
@@ -49,7 +49,7 @@ internal suspend fun findAlternateSongs(
                             JSONArray(query), source.id, priority = tv.prism.sources.CallPriority.PLAYBACK) as? JSONObject ?: return@withTimeoutOrNull null
                         val data = response.optJSONArray("data") ?: return@withTimeoutOrNull null
                         (0 until minOf(data.length(), 100)).mapNotNull { data.optJSONObject(it)?.let(source::song) }
-                            .filter { sameRecordingIdentity(original, it) }
+                            .filter { !it.hasLiveDuration && sameRecordingIdentity(original, it) }
                             .distinctBy { it.key }
                             .map { AlternateSong(it, sameRecording(original, it)) }
                             .sortedByDescending { it.matchesRecording }

@@ -1,5 +1,6 @@
 package tv.prism.ui.playback
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +42,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import tv.prism.playback.PlaybackMode
+import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.rememberVisualFocusActive
 
 internal enum class PlayerFocusedSlot {
@@ -120,7 +122,6 @@ internal fun BoxScope.PlayerTransportDeck(
     controlFocus: Modifier,
     chromeEnabled: Boolean,
     supportsSeek: Boolean,
-    streamSeekable: Boolean,
     duration: Long,
     position: () -> Long,
     transportClock: State<Long>,
@@ -215,8 +216,10 @@ internal fun BoxScope.PlayerTransportDeck(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ClockText(transportClock, duration, forward = true)
-            Spacer(Modifier.width(clockGap))
+            if (duration >= 0) {
+                ClockText(transportClock, duration, forward = true)
+                Spacer(Modifier.width(clockGap))
+            }
             Box(
                 Modifier.weight(1f).height(railHitHeight)
                     .focusRequester(railFocus).then(rememberControl(railFocus)).then(controlFocus)
@@ -249,20 +252,29 @@ internal fun BoxScope.PlayerTransportDeck(
                         }
                     }
                     .semantics {
+                        onClick(label = playAction) { onPlay(); true }
+                        if (duration < 0) {
+                            contentDescription = "直播"
+                            return@semantics
+                        }
                         contentDescription = "播放进度"
                         if (duration > 0) stateDescription = "${formatPlayerClock(position().coerceAtLeast(0L))} / ${formatPlayerClock(duration)}"
-                        onClick(label = playAction) { onPlay(); true }
                         progressBarRangeInfo = ProgressBarRangeInfo(
                             if (duration > 0) (position().toFloat() / duration).coerceIn(0f, 1f) else 0f, 0f..1f,
                         )
                         setProgress { v ->
-                            if (chromeEnabled && streamSeekable && duration > 0) { commitSeek((duration * v.coerceIn(0f, 1f)).toLong()); true } else false
+                            if (chromeEnabled && supportsSeek) { commitSeek((duration * v.coerceIn(0f, 1f)).toLong()); true } else false
                         }
                     }
                     .focusable(),
                 contentAlignment = Alignment.Center,
             ) {
-                ProgressRail(
+                if (duration < 0) {
+                    // Keep the remote's play/pause focus target without a seek thumb or range.
+                    val colors = LocalPrismColors.current
+                    Spacer(Modifier.fillMaxWidth().height(if (visualProgressFocused) 2.dp else 1.dp)
+                        .background(if (visualProgressFocused) colors.accent else colors.line))
+                } else ProgressRail(
                     progress = { if (duration > 0) (transportClock.value.toFloat() / duration).coerceIn(0f, 1f) else 0f },
                     focused = visualProgressFocused,
                     playing = playing && visible && controlsVisible,

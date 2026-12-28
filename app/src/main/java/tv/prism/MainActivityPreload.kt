@@ -65,8 +65,9 @@ internal fun MainActivity.prefetchArtwork(song: Song, streamSong: Song? = null) 
 internal fun MainActivity.maybePreloadNext(player: Player) {
     if (playbackPhase != PlaybackPhase.Ready || !player.isPlaying || activeMv != null) return
     if (qualitySwap != null || recovery != null || resolving?.isActive == true) return
-    val remaining = durationMs - positionMs
-    if (durationMs <= 12_000L || remaining !in 1_500L..25_000L) return
+    val duration = timelineDurationMs
+    val remaining = duration - positionMs
+    if (duration <= 12_000L || remaining !in 1_500L..25_000L) return
     val currentKey = loadedKey.takeIf { it.isNotBlank() } ?: return
     val nextIdx = upcomingAutoSongIndex() ?: return
     val nextSong = queue.getOrNull(nextIdx) ?: return
@@ -79,7 +80,8 @@ internal fun MainActivity.maybePreloadNext(player: Player) {
     }
     // Warm cover art + ambience palette immediately for both online and local upcoming tracks.
     prefetchArtwork(nextSong, streamSong)
-    if (nextSong.pluginId == "local") return
+    // Opening a live stream early would queue stale audio and report a listen before it starts.
+    if (nextSong.pluginId == "local" || streamSong.hasLiveDuration) return
     if ((preloadedNext?.song?.key == nextSong.key && preloadedNext?.queueIndex == nextIdx) || preloadJob?.isActive == true) return
     val plugin = activePlugins.firstOrNull { it.id == streamSong.pluginId && it.enabled } ?: return
     val attemptKey = "$currentKey|$nextIdx|$nextEntry|${streamSong.key}|${plugin.id}:${plugin.source.hashCode()}:${plugin.variables}:${tierFor(streamSong)}"

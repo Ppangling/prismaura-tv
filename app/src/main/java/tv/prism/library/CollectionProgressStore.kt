@@ -114,7 +114,7 @@ internal class CollectionProgressStore private constructor(
         val exact = saved.index.takeIf { it in songs.indices && songs[it].key == saved.songKey }
         val index = exact ?: songs.indices.singleOrNull { songs[it].key == saved.songKey } ?: return null
         val duration = (songs[index].durationSeconds * 1000).toLong()
-        val position = saved.positionMs.takeUnless { duration > 0 && it >= duration } ?: 0L
+        val position = saved.positionMs.takeUnless { duration < 0 || (duration > 0 && it >= duration) } ?: 0L
         if (!visible(index, songs.size, position)) return null
         return saved.copy(index = index, positionMs = position)
     }

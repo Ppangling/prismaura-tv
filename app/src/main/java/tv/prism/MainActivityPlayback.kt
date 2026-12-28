@@ -408,7 +408,7 @@ internal fun MainActivity.playAtImpl(
     ) {
         val ended = playbackState == Player.STATE_ENDED || player.playbackState == Player.STATE_ENDED
         if (ended) {
-            if (autoplay && player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) &&
+            if (autoplay && timelineDurationMs >= 0 && player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) &&
                 player.isCurrentMediaItemSeekable
             ) {
                 resolving?.cancel()
@@ -509,7 +509,7 @@ internal fun MainActivity.playAtImpl(
     queueIndex = index
     /* The lyric clock starts at this song's zero; the previous song's tail must not be
        what the first lyric frames are measured against. */
-    positionMs = startAt.coerceAtLeast(0L)
+    positionMs = if (streamSong.hasLiveDuration) 0L else startAt.coerceAtLeast(0L)
     durationMs = (song.durationSeconds * 1000).toLong().coerceAtLeast(0L)
     if (!preserveBetterLyrics) {
         /* 校准跟着实际取流的歌曲走，与 PrismPlaybackHosts 保存口径 playbackSong().key 一致。 */
@@ -518,7 +518,10 @@ internal fun MainActivity.playAtImpl(
     if (preloadedHit != null) {
         playingQuality = preloadedHit.quality
         playingRequestedTier = preloadedHit.requestedTier.ifBlank { preloadedHit.quality }
-        installStream(player, audioMediaItem(song, preloadedHit.source, preloadedHit.quality, preloadedHit.streamSong), 0L, songKey = song.key)
+        installStream(
+            player, audioMediaItem(song, preloadedHit.source, preloadedHit.quality, preloadedHit.streamSong),
+            0L, songKey = song.key, streamSong = preloadedHit.streamSong,
+        )
         player.prepare()
         loadedKey = song.key
         if (autoplay && activeMv == null) {
@@ -558,8 +561,6 @@ internal fun MainActivity.playAtImpl(
     if (autoSourceFallback && autoplay) {
         if (player.playWhenReady) player.pause()
         loadedKey = ""
-        positionMs = startAt
-        durationMs = (song.durationSeconds * 1000).toLong().coerceAtLeast(0L)
         val ephemeralAudition = sourceSong != null && !pinSource && streamSong.key != song.key
         val sources = SourceRecovery(
             plugins = plugins,
@@ -584,7 +585,7 @@ internal fun MainActivity.playAtImpl(
             advanceAfterFailure(song, sources.terminalFailureMessage(if (ephemeralAudition) "所选音源暂不可播放" else "未找到可播放的同版本"), autoplay && !ephemeralAudition)
         }
         recovery = pass
-        continueRecovery(pass, startAt)
+        continueRecovery(pass, positionMs)
         return
     }
     val plugin = activePlugins.firstOrNull { it.id == streamSong.pluginId && (it.enabled || !usingPinned) }
@@ -649,7 +650,10 @@ internal fun MainActivity.playAtImpl(
             playingQuality = actualTier
             playingRequestedTier = resolvedTier
             if (unsupported.isNotEmpty()) unsupportedTiers[streamSong.key] = unsupportedTiers[streamSong.key].orEmpty() + unsupported
-            installStream(player, audioMediaItem(song, result, actualTier, streamSong), positionMs, songKey = song.key)
+            installStream(
+                player, audioMediaItem(song, result, actualTier, streamSong),
+                positionMs, songKey = song.key, streamSong = streamSong,
+            )
             player.prepare()
             loadedKey = song.key
             if (wantPlay) {
@@ -999,7 +1003,7 @@ internal fun MainActivity.resumePlaybackImpl() {
 }
 
 internal fun MainActivity.seekPlaybackImpl(target: Long, player: Player? = controller) {
-    if (!streamSeekable && playbackPhase == PlaybackPhase.Ready) return
+    if (timelineDurationMs < 0 || (!streamSeekable && playbackPhase == PlaybackPhase.Ready)) return
     val at = target.coerceAtLeast(0L)
     if (playbackPhase == PlaybackPhase.Finished || playbackPhase == PlaybackPhase.Failed) return
     val activePlayer = player?.takeIf { ActiveQueue.attempt.accepts(it.currentMediaItem?.mediaId) }

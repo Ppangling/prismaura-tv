@@ -390,7 +390,7 @@ internal fun BoxScope.ImmersionBottomDeck(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp).graphicsLayer { alpha = metaAlpha },
             )
         }
-        Box(
+        if (duration >= 0) Box(
             Modifier.fillMaxWidth().height(if (touchFirst) 32.dp else 20.dp)
                 .then(if (barVisible && canSeek) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
                 .seekRailPointerInput(

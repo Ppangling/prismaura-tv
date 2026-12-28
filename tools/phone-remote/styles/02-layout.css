@@ -116,6 +116,7 @@ body[data-kbd="true"] .bar:focus-visible .knob{box-shadow:0 0 0 5px var(--accent
 .bar[aria-disabled="true"]{cursor:default;opacity:.55}
 body[data-party="true"] .bar[aria-disabled="true"]{opacity:.9}
 body[data-party="true"] .bar .knob{display:none}
+.times #dur{margin-left:auto}
 .times{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
 
 .transport{display:flex;align-items:center;justify-content:space-between;gap:4px;margin:5px -5px 0}

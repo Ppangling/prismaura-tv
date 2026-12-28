@@ -336,12 +336,12 @@ internal fun MainActivity.bootstrapOnCreate(savedInstanceState: Bundle?) {
                         saved.shuffleOrder, saved.index,
                         playMode == PlaybackMode.SHUFFLE && !saved.radio,
                     )
-                    positionMs = saved.position
+                    positionMs = if (timelineDurationMs < 0) 0L else saved.position
                     if (saved.finished) {
-                        durationMs = saved.position
+                        durationMs = positionMs
                         playbackPhase = PlaybackPhase.Finished
                     } else {
-                        resumePending = saved.position
+                        resumePending = positionMs
                         resumePendingWasPlaying = saved.wasPlaying
                     }
                 }

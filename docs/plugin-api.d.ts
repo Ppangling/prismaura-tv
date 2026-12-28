@@ -53,7 +53,7 @@ export interface MusicItem extends Entity {
   platform?: string;
   /** 专辑显示名称。 */
   album?: string;
-  /** 时长，单位为秒。 */
+  /** 时长，单位为秒；Prism 扩展：小于 0 表示没有固定终点的直播流。未知时长使用 0 或省略。 */
   duration?: number;
   /** 通用音频直链。仅在未提供 getMediaSource 且当前档位没有可用直链时读取。 */
   url?: string;

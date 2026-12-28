@@ -157,7 +157,7 @@ internal fun MainActivity.enqueuePartySongImpl(song: Song, next: Boolean, guest:
             else -> pos - cursor - 1
         }
         val before = if (ahead != null && ahead >= 0) partyDurationsBefore(queue, order, cursor, listOf(pos))[pos] else null
-        val estimate = if (activeMv == null && playbackActive && playbackPhase == PlaybackPhase.Ready) durationMs else 0L
+        val estimate = if (activeMv == null && playbackActive && playbackPhase == PlaybackPhase.Ready) timelineDurationMs else 0L
         val label = partyWaitLabel(ahead, before, estimate, positionMs)
         if (!alreadyQueued) {
             partyRequestNotice = PartyRequestNotice(++partyRequestToken, song.title, song.artist, cleanGuest, next && ahead == 0, label)
@@ -485,7 +485,7 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
     val playingSnap = mvState?.playing
         ?: (if (resolving?.isActive == true) effectivePlayIntent() else (playing && playbackState != Player.STATE_ENDED))
     val positionSnap = mvState?.position ?: positionMs
-    val durationSnap = mvState?.duration ?: durationMs
+    val durationSnap = if (activeMvActive) mvState?.duration ?: 0L else timelineDurationMs
     val qualitySnap = playingQuality.ifBlank { if (playbackPhase.loading) "" else tierFor(stream) }
     val streamFormatSnap = streamFormat
     val modeSnap = playMode.id

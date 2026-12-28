@@ -195,6 +195,8 @@ internal suspend fun MainActivity.resolveLyricsForTrack(
     song: Song,
     priority: CallPriority = CallPriority.PLAYBACK,
 ): LyricPayload? {
+    // A station name cannot identify the song currently on air.
+    if (song.hasLiveDuration) return pluginLyric(plugin, song, priority)
     val external = enabledExternalLyricSources()
     val hasOtherLyricSearch = lyricPluginSearch &&
         plugins.state.value.plugins.any { it.id != song.pluginId && it.canSearchLyrics() }

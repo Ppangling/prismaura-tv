@@ -273,7 +273,7 @@ internal fun MainActivity.PrismGlobalOverlaysHost(
                 derivedStateOf {
                     if (ActiveQueue.radio || ActiveQueue.personalRadar?.hasMore == true || activeMv != null ||
                         playbackPhase != PlaybackPhase.Ready) ""
-                    else queueRemainingLabel(tail, durationMs, positionMs, playMode.id)
+                    else queueRemainingLabel(tail, timelineDurationMs, positionMs, playMode.id)
                 }
             }
             QueueDialog(

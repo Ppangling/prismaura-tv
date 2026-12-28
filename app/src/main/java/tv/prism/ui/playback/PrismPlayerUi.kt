@@ -842,7 +842,6 @@ internal fun PrismPlayer(
             controlFocus = controlFocus,
             chromeEnabled = chromeEnabled,
             supportsSeek = supportsSeek,
-            streamSeekable = streamSeekable,
             duration = duration,
             position = position,
             transportClock = transportClock,

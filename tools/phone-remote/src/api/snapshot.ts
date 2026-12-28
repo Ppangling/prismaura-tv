@@ -185,6 +185,7 @@ export interface RemoteSnapshot {
   platformIcon?: string;
   playing: boolean;
   position: number;
+  /** Milliseconds; a negative value marks a live stream. */
   duration: number;
   quality: string;
   qualityLabel: string;

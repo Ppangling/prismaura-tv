@@ -340,6 +340,10 @@ class MainActivity : ComponentActivity() {
     internal var positionMs by mutableLongStateOf(0L)
     internal var streamSeekable by mutableStateOf(false)
     internal var durationMs by mutableLongStateOf(0L)
+
+    // A live HLS window can have a positive length. Only expose a finite timeline for tracks.
+    internal val timelineDurationMs: Long
+        get() = if (playbackSong()?.hasLiveDuration == true) -1L else durationMs
     internal var theme by mutableStateOf("gold")
     internal var customThemeUnlocked by mutableStateOf(false)
     internal var customThemeHue by mutableIntStateOf(DEFAULT_CUSTOM_THEME_HUE)

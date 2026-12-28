@@ -143,11 +143,11 @@ function setProgress(ratio){
 export function canSeek(){ return !!(sessionState.snapshot && !sessionState.snapshot.partyMode && sessionState.snapshot.seekable && sessionState.snapshot.duration > 0 && !sessionState.snapshot.restoreBusy); }
 function paintProgress(){
   playbackState.progressFrame = 0;
-  if (!sessionState.snapshot || !sessionState.snapshot.duration || (!sessionState.snapshot.queueSize && !sessionState.snapshot.mvActive)) return;
+  if (!sessionState.snapshot || (!sessionState.snapshot.queueSize && !sessionState.snapshot.mvActive)) return;
+  if (sessionState.snapshot.duration <= 0) return;
   var position = displayedPosition(performance.now());
   setProgress(position / sessionState.snapshot.duration);
   if ($("pos").textContent !== clock(position)) $("pos").textContent = clock(position);
-  $("dur").textContent = clock(sessionState.snapshot.duration);
   var seconds = String(Math.round(position / 1000));
   if ($("seek").getAttribute("aria-valuenow") !== seconds){
     $("seek").setAttribute("aria-valuenow", seconds);
@@ -409,7 +409,11 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
     }
     $("tags").innerHTML = tags.map(function(tag){ return '<span class="tag">' + esc(tag) + "</span>"; }).join("");
 
-    $("progress").hidden = !(s.duration > 0);
+    var live = s.duration < 0;
+    $("progress").hidden = s.duration === 0;
+    $("seek").hidden = live;
+    $("pos").hidden = live;
+    $("dur").textContent = live ? "LIVE" : clock(s.duration);
     $("seek").setAttribute("aria-disabled", String(!canSeek()));
     $("seek").tabIndex = canSeek() ? 0 : -1;
     $("seek").setAttribute("aria-label", canSeek() ? "播放进度" : (party ? "播放进度（聚会点歌模式仅展示）" : "当前音源暂不可跳转"));

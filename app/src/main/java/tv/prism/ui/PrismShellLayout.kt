@@ -273,7 +273,7 @@ internal fun MainActivity.PrismShellLayout(
                                 statusText = miniStatusText,
                                 statusIsError = playbackPhase == PlaybackPhase.Failed,
                                 progress = {
-                                    val total = durationMs
+                                    val total = timelineDurationMs
                                     if (total > 0L) (positionMs.toFloat() / total).coerceIn(0f, 1f) else 0f
                                 },
                                 lyrics = visibleLyrics,
@@ -318,7 +318,7 @@ internal fun MainActivity.PrismShellLayout(
                                 qualityBadge = miniQualityBadge,
                                 playbackMessage = miniStatusText,
                                 positionMs = { positionMs },
-                                durationMs = { durationMs },
+                                durationMs = { timelineDurationMs },
                                 lyrics = visibleLyrics,
                                 lyricPosition = { positionMs - lyricCalibrationMs },
                                 showLyric = showMiniLyrics,

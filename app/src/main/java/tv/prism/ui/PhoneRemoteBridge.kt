@@ -99,6 +99,11 @@ internal fun MainActivity.openPhoneRemoteHub(
     }
     fun buildSession(sessionPartyOnly: Boolean): RemoteSessionHandlers {
         val effectivePartyMode = { sessionPartyOnly || partyMode }
+        fun seekAudio(target: Long) {
+            val duration = timelineDurationMs
+            require(duration >= 0) { "直播不支持跳转" }
+            seekPlayback(target.coerceIn(0L, duration.takeIf { it > 0 } ?: target))
+        }
         fun requireMoveAvailable(target: Int, next: Boolean) {
             require(target != queueIndex) { "不能移动当前曲目" }
             require(target != queuePlacementIndex(playbackIndices(), next)) { "播放列表已变化，请重新选择歌曲" }
@@ -178,8 +183,7 @@ internal fun MainActivity.openPhoneRemoteHub(
                         val total = active.read().duration.takeIf { it > 0 } ?: target
                         active.seekTo(target.coerceIn(0L, total))
                     } else {
-                        val limit = durationMs.takeIf { it > 0 } ?: target
-                        seekPlayback(target.coerceIn(0L, limit))
+                        seekAudio(target)
                     }
                 },
                 seekTarget = { target, key, entryId, mvActive ->
@@ -201,8 +205,7 @@ internal fun MainActivity.openPhoneRemoteHub(
                         ) {
                             error("播放内容已切换，请重试")
                         }
-                        val limit = durationMs.takeIf { it > 0 } ?: target
-                        seekPlayback(target.coerceIn(0L, limit))
+                        seekAudio(target)
                     }
                 },
                 playQueueItem = { index, key ->
