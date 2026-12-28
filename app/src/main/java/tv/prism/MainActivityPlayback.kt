@@ -581,8 +581,6 @@ internal fun MainActivity.playAtImpl(
             pinOnReady = canPin,
             preserveBetterLyrics = preserveBetterLyrics,
         ) {
-            if (suppressLaunchAutoSkip && (sources.primaryNetworkFailure || networkDisconnected()) &&
-                waitForLaunchNetwork(song, startAt)) return@PlaybackRecovery
             advanceAfterFailure(song, sources.terminalFailureMessage(if (ephemeralAudition) "所选音源暂不可播放" else "未找到可播放的同版本"), autoplay && !ephemeralAudition)
         }
         recovery = pass
@@ -672,7 +670,7 @@ internal fun MainActivity.playAtImpl(
             if (ActiveQueue.entryIdAt(queueIndex) != entryId) return@launch
             val wantPlay = resolvePlayIntent.consume(resolveToken, fallback = autoplay)
             val temporary = e.isTemporaryNetworkFailure() || networkDisconnected()
-            if (temporary && wantPlay && suppressLaunchAutoSkip && waitForLaunchNetwork(song, positionMs)) return@launch
+            if (temporary && wantPlay && waitForPlaybackNetwork(song, positionMs, temporaryFailure = true)) return@launch
             if (usingPinned) {
                 if (!temporary) pinnedSources.unpin(song.key)
                 ActiveQueue.source = null

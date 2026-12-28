@@ -228,6 +228,7 @@ internal fun MainActivity.onAttemptActive(active: Boolean) {
     if (!active) return
     if (recovery?.ready != null || qualitySwap?.ready != null) return
     suppressLaunchAutoSkip = false
+    launchRetryUntil = 0L
     failedSongs.clear()
     if (ActiveQueue.radio) {
         queue.getOrNull(queueIndex)?.let { song ->
@@ -324,6 +325,7 @@ internal fun MainActivity.recoverFromStall(player: Player, id: String, resumeAtM
     val original = queue.getOrNull(queueIndex) ?: return
     val streamSong = playbackSong() ?: original
     positionMs = resumeAtMs
+    if (player.playWhenReady && waitForPlaybackNetwork(original, positionMs)) return
     if (!escalate) {
         if (original.pluginId == "local") {
             playbackPhase = PlaybackPhase.Buffering
@@ -424,8 +426,8 @@ internal fun MainActivity.handleStreamError(
     val original = queue.getOrNull(queueIndex) ?: return
     val streamSong = playbackSong() ?: original
     val wasPlaying = player.playWhenReady
-    if (suppressLaunchAutoSkip && wasPlaying && original.pluginId != "local" && error.isTemporaryNetworkFailure() &&
-        waitForLaunchNetwork(original, at)) return
+    if (wasPlaying && error.isTemporaryNetworkFailure() &&
+        waitForPlaybackNetwork(original, at, temporaryFailure = true)) return
     // Refresh an expired URL once before the usual failure recovery.
     if (recovery == null && httpCode in rejectedStreamCodes && original.pluginId != "local" &&
         remintKey != original.key) {
@@ -682,7 +684,9 @@ internal fun MainActivity.continueRecoveryImpl(pass: PlaybackRecovery, startAt: 
                 } else {
                     resetStream(player)
                 }
-                pass.onFailure()
+                if (!pass.autoplay || !waitForPlaybackNetwork(original, pass.position, pass.sources.primaryNetworkFailure)) {
+                    pass.onFailure()
+                }
             } else if (!succeeded && ActiveQueue.isActiveHost(hostId) && ActiveQueue.attempt.accepts(pass.mediaId)) {
                 resetStream(player)
             } else if (succeeded && current()) {
