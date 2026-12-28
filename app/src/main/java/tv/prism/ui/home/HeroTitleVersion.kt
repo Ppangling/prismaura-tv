@@ -45,9 +45,10 @@ private val REDUNDANT_VERSION_SUFFIX_RE = Regex("""^(?:ver(?:sion)?\.?|版|音�
  * Supports ASCII and CJK parentheses/brackets (`()`, `（）`, `[]`, `【】`), short plain suffixes
  * (`微风细雨 Live`), and descriptive concert brackets (`富士山下 (DUO陈奕迅2010演唱会 Live)`).
  */
-internal fun splitHeroTitleVersionTag(rawTitle: String): HeroTitleParts {
+internal fun splitHeroTitleVersionTag(rawTitle: String, isLiveStream: Boolean = false): HeroTitleParts {
     val trimmed = rawTitle.trim()
-    if (trimmed.isEmpty()) return HeroTitleParts(trimmed)
+    // A station name can end in "Live" without describing a concert recording.
+    if (isLiveStream || trimmed.isEmpty()) return HeroTitleParts(trimmed)
 
     TRAILING_BRACKET_RE.matchEntire(trimmed)?.let { match ->
         val main = match.groupValues[1].trimEnd(' ', '·', '-', '—', '\u3000')

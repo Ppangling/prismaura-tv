@@ -897,7 +897,7 @@ internal fun DetailEditorialTrackRow(
                     modifier = Modifier.graphicsLayer { alpha = longPressHintAlpha },
                 )
             }
-            if (showDuration && song.durationSeconds > 0) {
+            if (showDuration && song.hasDurationLabel) {
                 Text(
                     text = song.durationLabel,
                     color = c.muted,

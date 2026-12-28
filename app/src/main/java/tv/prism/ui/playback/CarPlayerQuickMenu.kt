@@ -574,7 +574,10 @@ private fun CarQuickLeftTransportPane(
     val showPhoto = hasArtworkUrl && !loadFailed
 
     val rawTitle = song?.title?.trim().takeIf { !it.isNullOrBlank() } ?: (artistName ?: "未知歌曲")
-    val (mainTitle, rawVersionTag, versionNote) = remember(rawTitle) { splitHeroTitleVersionTag(rawTitle) }
+    val isLiveStream = song?.hasLiveDuration == true
+    val (mainTitle, rawVersionTag, versionNote) = remember(rawTitle, isLiveStream) {
+        splitHeroTitleVersionTag(rawTitle, isLiveStream)
+    }
     val versionTag = remember(rawVersionTag, versionNote) {
         listOfNotNull(rawVersionTag, versionNote).joinToString(" · ").ifBlank { null }
     }

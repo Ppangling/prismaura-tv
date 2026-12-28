@@ -143,7 +143,9 @@ class Song private constructor(
         }
     }
     internal val hasLiveDuration get() = durationSeconds < 0
+    internal val hasDurationLabel get() = durationSeconds != 0.0
     val durationLabel: String get() {
+        if (hasLiveDuration) return "直播"
         val total = durationSeconds.toInt()
         if (total <= 0) return "—"
         val mins = total / 60

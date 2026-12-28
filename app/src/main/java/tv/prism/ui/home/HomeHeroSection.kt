@@ -109,9 +109,8 @@ private enum class HeroButtonSlot {
 
 private data class HeroHeadlineState(
     val songKey: String?,
-    val displayTitle: String,
+    val title: HeroTitleParts,
     val subtitle: String,
-    val isSong: Boolean,
 )
 
 private fun computeHeroStageMinHeight(
@@ -234,12 +233,12 @@ internal fun HomeHeroSection(
     ).coerceAtLeast(180f)
     val headlineSlidePx = with(density) { 4.dp.roundToPx() }
     val displayTitle = song?.title?.trim().takeIf { !it.isNullOrBlank() } ?: "今天听点什么？"
-    val headlineState = remember(song?.key, displayTitle, song?.artist) {
+    val isLiveStream = song?.hasLiveDuration == true
+    val headlineState = remember(song?.key, displayTitle, song?.artist, isLiveStream) {
         HeroHeadlineState(
             songKey = song?.key,
-            displayTitle = displayTitle,
+            title = splitHeroTitleVersionTag(displayTitle, isLiveStream),
             subtitle = song?.artist?.ifBlank { "未知歌手" } ?: "搜索喜欢的歌曲、歌手或专辑。",
-            isSong = song != null,
         )
     }
 
@@ -297,6 +296,7 @@ internal fun HomeHeroSection(
             if (song != null) {
                 HeroEyebrowRow(
                     playing = playing,
+                    isLiveStream = isLiveStream,
                     radioActive = radioActive,
                     phase = phase,
                     resumePositionMs = resumePositionMs,
@@ -324,13 +324,9 @@ internal fun HomeHeroSection(
                     )
                 },
                 contentAlignment = Alignment.TopStart,
-                contentKey = { "${it.songKey ?: "__empty__"}|${it.displayTitle}|${it.subtitle}" },
                 label = "home hero headline",
             ) { target ->
-                val (mainTitle, versionTag, versionNote) = remember(target.displayTitle, target.isSong) {
-                    if (target.isSong) splitHeroTitleVersionTag(target.displayTitle)
-                    else HeroTitleParts(target.displayTitle)
-                }
+                val (mainTitle, versionTag, versionNote) = target.title
                 val targetUnits = remember(mainTitle) { headlineVisualUnits(mainTitle) }
                 val baseFontSize = resolveHeroTitleFontSize(
                     visualUnits = targetUnits,
@@ -340,7 +336,7 @@ internal fun HomeHeroSection(
                     isUltraShort = isUltraShort,
                     isPortrait = isPortrait,
                     isUltraNarrow = viewport.isUltraNarrowWidth,
-                    isEmptyHeadline = !target.isSong,
+                    isEmptyHeadline = target.songKey == null,
                 )
                 val targetLineHeight = baseFontSize * if (isShort) 1.15f else 1.20f
                 val targetMaxLines = when {
@@ -405,7 +401,7 @@ internal fun HomeHeroSection(
 
                     Spacer(Modifier.height(if (isShort) 3.dp else if (isPortraitPhone) 5.dp else 7.dp))
 
-                    if (target.isSong) {
+                    if (target.songKey != null) {
                         val heroSubtitle = if (versionNote != null && !target.subtitle.contains(versionNote, ignoreCase = true)) {
                             listOf(target.subtitle, versionNote).filter { it.isNotBlank() }.joinToString(" · ")
                         } else {
@@ -794,6 +790,7 @@ internal fun formatHeroResumeClock(ms: Long): String {
 @Composable
 private fun HeroEyebrowRow(
     playing: Boolean,
+    isLiveStream: Boolean,
     radioActive: Boolean,
     phase: PlaybackPhase,
     resumePositionMs: Long,
@@ -805,6 +802,8 @@ private fun HeroEyebrowRow(
     val statusText = when {
         phase == PlaybackPhase.Finished || phase == PlaybackPhase.WaitingForNetwork -> phase.message
         playbackFailed -> "播放中断"
+        isLiveStream && phase.loading -> phase.message
+        isLiveStream -> if (playing) "正在收听直播" else "继续收听直播"
         playing && radioActive -> "极光电台 · 正在播放"
         playing -> "正在播放"
         resumePositionMs > 0L && sessionRestored -> "上次听到  ${formatHeroResumeClock(resumePositionMs)}"

@@ -838,7 +838,11 @@ internal fun SearchTrackRow(
         song.album.trim().takeIf { it.isNotBlank() && it != "未知专辑" }.orEmpty()
     }
     val durationLabel = remember(song.durationSeconds, showDuration) {
-        if (showDuration) formatTrackDuration(song.durationSeconds.toInt()) else ""
+        when {
+            song.hasLiveDuration -> song.durationLabel
+            showDuration -> formatTrackDuration(song.durationSeconds.toInt())
+            else -> ""
+        }
     }
     val annotatedTitle = remember(song.title, highlight, current, activeFocused, c.accent) {
         val term = highlight.trim()

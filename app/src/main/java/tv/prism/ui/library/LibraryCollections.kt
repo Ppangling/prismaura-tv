@@ -624,7 +624,7 @@ private fun RecentListenedArtistsSection(
             val firstSongFocus = remember { FocusAnchor() }
             val previewSongs = remember(single.songs) { single.songs.take(12) }
             val showDuration = remember(viewport.isCompactBody, previewSongs) {
-                !viewport.isCompactBody && previewSongs.any { it.durationSeconds > 0 }
+                !viewport.isCompactBody && previewSongs.any { it.hasDurationLabel }
             }
             val sideBySide = !viewport.isCompactBody && previewSongs.isNotEmpty() && onPlayRecentSong != null
 

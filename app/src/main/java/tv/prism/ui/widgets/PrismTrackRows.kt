@@ -345,7 +345,7 @@ fun PrismTrackRow(song: Song, index: Int, onClick: () -> Unit, modifier: Modifie
                     )
                 }
             }
-            if (song.durationSeconds > 0) {
+            if (song.hasDurationLabel) {
                 Text(
                     song.durationLabel,
                     color = c.muted.copy(alpha = .82f),

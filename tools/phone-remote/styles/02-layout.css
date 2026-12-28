@@ -119,6 +119,8 @@ body[data-kbd="true"] .bar:focus-visible .knob{box-shadow:0 0 0 5px var(--accent
 body[data-party="true"] .bar[aria-disabled="true"]{opacity:.9}
 body[data-party="true"] .bar .knob{display:none}
 .times #dur{margin-left:auto}
+.times #dur.live{display:inline-flex;align-items:center;gap:5px;color:var(--accent);font-weight:500}
+.times #dur.live::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
 .times{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
 
 .transport{display:flex;align-items:center;justify-content:space-between;gap:4px;margin:5px -5px 0}

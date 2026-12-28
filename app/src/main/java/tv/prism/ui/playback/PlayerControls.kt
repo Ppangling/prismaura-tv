@@ -394,13 +394,21 @@ internal fun ClockText(clock: State<Long>, duration: Long, forward: Boolean) {
     val c = LocalPrismColors.current
     val viewport = LocalPrismViewport.current
     val spacious = !viewport.isCompactWidth && !viewport.isShortHeight
+    val fontSize = if (spacious) 14.sp else 12.sp
+    if (duration < 0) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Box(Modifier.size(5.dp).background(c.accent, CircleShape))
+            Text("直播", color = c.accent, fontSize = fontSize, fontWeight = FontWeight.Medium, maxLines = 1)
+        }
+        return
+    }
     val seconds by remember(clock, duration, forward) {
         derivedStateOf(structuralEqualityPolicy()) { (if (forward) clock.value.coerceAtLeast(0) else duration) / 1000 }
     }
     Text(
-        if (duration < 0) "LIVE" else formatPlayerClock(seconds * 1000),
+        formatPlayerClock(seconds * 1000),
         color = c.foreground.copy(alpha = if (spacious) .82f else .72f),
-        fontSize = if (spacious) 14.sp else 12.sp,
+        fontSize = fontSize,
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         style = TextStyle(fontFeatureSettings = "tnum"),

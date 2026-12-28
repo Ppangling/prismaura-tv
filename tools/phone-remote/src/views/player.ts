@@ -363,6 +363,7 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
   renderNowArtwork(hasQueue && !s.mvActive ? s : null);
   if (hasQueue){
     var inMv = !!s.mvActive;
+    var live = !inMv && s.duration < 0;
     var displayTitle = (inMv && s.mvTitle ? s.mvTitle : s.title) || "未在播放";
     $("eyebrow").textContent = inMv ? (s.mvStatus || "正在观看 MV") : (s.playbackMessage || (s.playing ? "正在播放" : "已暂停"));
     $("eq").classList.toggle("on", !!s.advancing);
@@ -374,7 +375,7 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
     }
     var artist = (inMv ? s.mvArtist : s.artist) || "";
     $("artist").textContent = artist;
-    var streamTitle = !inMv && s.duration < 0 ? s.streamTitle || "" : "";
+    var streamTitle = live ? s.streamTitle || "" : "";
     $("stream-title").hidden = !streamTitle;
     $("stream-title").textContent = streamTitle;
     if (!previous || previous.mvActive !== s.mvActive || previous.source !== s.source || previous.platformIcon !== s.platformIcon){
@@ -412,11 +413,11 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
     }
     $("tags").innerHTML = tags.map(function(tag){ return '<span class="tag">' + esc(tag) + "</span>"; }).join("");
 
-    var live = s.duration < 0;
-    $("progress").hidden = s.duration === 0;
+    $("progress").hidden = !(live || s.duration > 0);
     $("seek").hidden = live;
     $("pos").hidden = live;
-    $("dur").textContent = live ? "LIVE" : clock(s.duration);
+    $("dur").classList.toggle("live", live);
+    $("dur").textContent = live ? "直播" : clock(s.duration);
     $("seek").setAttribute("aria-disabled", String(!canSeek()));
     $("seek").tabIndex = canSeek() ? 0 : -1;
     $("seek").setAttribute("aria-label", canSeek() ? "播放进度" : (party ? "播放进度（聚会点歌模式仅展示）" : "当前音源暂不可跳转"));

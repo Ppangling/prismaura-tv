@@ -147,7 +147,7 @@ internal fun MainActivity.AlbumOrSheetDetailView(
     val short = viewport.isShortHeight
     val compactLayout = stacked || short
     val compactActions = compactLayout || viewport.isCompactDetailActions
-    val showDuration = songs.any { it.durationSeconds > 0 }
+    val showDuration = songs.any { it.hasDurationLabel }
     val bottomPad = maxOf(22.dp, LocalMiniPlayerClearance.current)
     val accentHue = remember(browseTitle, c) { resolveEditorialTone(browseTitle, c) }
     val fromPlayer = browseStack.any { it.playerOpen }

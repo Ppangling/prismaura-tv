@@ -140,8 +140,8 @@ internal fun MainActivity.ArtistDetailView(
     val stacked = viewport.isCompactBody || viewport.isPortrait
     val short = viewport.isShortHeight
     val compactActions = stacked || short || viewport.windowWidth < 760.dp
-    val showDuration = songs.any { it.durationSeconds > 0 }
-    val showLocalDuration = localHeardSongs.any { it.durationSeconds > 0 }
+    val showDuration = songs.any { it.hasDurationLabel }
+    val showLocalDuration = localHeardSongs.any { it.hasDurationLabel }
     val bottomPad = maxOf(22.dp, LocalMiniPlayerClearance.current)
     val isLocalOnly = plugin == null || sourceName.isBlank()
     val originLabel = sourceName.ifBlank { "本机曲库" }

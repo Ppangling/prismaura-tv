@@ -183,7 +183,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
                     .putRemoteArtwork(listOf(item.artwork), ArtworkUrls.Size.THUMBNAIL)
                     .put("position", pos).put("key", item.key)
                     .put("source", item.sourceLabel.take(120))
-                    .put("duration", item.durationLabel.takeIf { item.durationSeconds > 0 }.orEmpty())
+                    .put("duration", if (item.hasDurationLabel) item.durationLabel else "")
                     .apply {
                         if (entryId.isNotEmpty()) put("entryId", entryId)
                         if (requester.isNotEmpty()) put("guest", requester)

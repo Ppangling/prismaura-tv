@@ -788,7 +788,7 @@ internal fun ColumnScope.ChartDetailView(
             libraryState.favorites.mapTo(HashSet()) { it.key }
         }
         val showChartDuration = remember(viewport.isCompactBody, chartSongs) {
-            !viewport.isCompactBody && chartSongs.any { it.durationSeconds > 0 }
+            !viewport.isCompactBody && chartSongs.any { it.hasDurationLabel }
         }
         val chartSongKeys = remember(chartSongs) { uniqueComposeKeys(chartSongs) { it.key } }
         fun rowRequester(index: Int, key: String) = if (index == 0) shellFocus.discoverEntryFocus.requester

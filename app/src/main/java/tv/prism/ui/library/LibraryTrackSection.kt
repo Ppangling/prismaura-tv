@@ -289,7 +289,7 @@ internal fun ColumnScope.LibraryTrackList(
     } else {
         Spacer(Modifier.height(if (viewport.isShortHeight) 2.dp else 8.dp))
         val showLibraryDuration = remember(viewport.isCompactBody, songs) {
-            !viewport.isCompactBody && songs.any { it.durationSeconds > 0 }
+            !viewport.isCompactBody && songs.any { it.hasDurationLabel }
         }
         val showTrackHeader = !(viewport.isShortHeight && viewport.isCompactBody && managing)
         if (showTrackHeader) {

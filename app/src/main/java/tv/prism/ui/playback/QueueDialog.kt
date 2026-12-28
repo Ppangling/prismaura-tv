@@ -561,7 +561,7 @@ internal fun QueueDialog(
                                     current = isCurrent,
                                     number = position + 1,
                                     subtitle = subtitle,
-                                    trailingText = item.durationLabel.takeIf { item.durationSeconds > 0 }.orEmpty(),
+                                    trailingText = if (item.hasDurationLabel) item.durationLabel else "",
                                     marker = marker,
                                     modifier = rowModifier,
                                     favorite = item.key in favoriteKeys,
