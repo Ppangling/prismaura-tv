@@ -440,7 +440,7 @@ internal fun MainActivity.playAtImpl(
     /* A manual pick starts a fresh pass; an automatic skip is part of the current one. */
     if (!autoSkip) { failedSongs.clear(); autoSkipToken++; autoSkipJob?.cancel(); autoSkipJob = null }
     val preloadedHit = preloadedNext?.takeIf {
-        sourceSong == null && startAt <= 0L && !restart && it.song.key == song.key
+        sourceSong == null && startAt <= 0L && !restart && it.queueIndex == index && it.song.key == song.key
     }
     if (openPlayer) playerOpen = true
     // Fast-path: if ExoPlayer already buffered the preloaded next item after the active track,
