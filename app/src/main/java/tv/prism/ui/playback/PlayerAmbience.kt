@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -52,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.Text
 import tv.prism.library.Song
 import tv.prism.lyrics.LyricStatus
@@ -577,6 +579,29 @@ private fun StreamPill(platform: MusicPlatform?, text: String, modifier: Modifie
     }
 }
 
+// The centered cover sizes its text column before the row is laid out.
+internal class PlayerArtistSourceStyle(base: TextStyle, compact: Boolean) {
+    val gap = 7.dp
+    val iconGap = 4.dp
+    val iconSize = if (compact) 12.dp else 14.dp
+    val separator = "·"
+    val separatorStyle = base.copy(fontSize = if (compact) 12.5.sp else 14.5.sp)
+    val artist = separatorStyle.copy(lineHeight = separatorStyle.fontSize * 1.32f, fontWeight = FontWeight.Medium)
+    private val sourceSize = if (compact) 11.sp else 12.5.sp
+    val source = base.copy(
+        fontSize = sourceSize,
+        lineHeight = sourceSize * 1.32f,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.2.sp,
+    )
+}
+
+@Composable
+internal fun rememberPlayerArtistSourceStyle(compact: Boolean): PlayerArtistSourceStyle {
+    val base = LocalTextStyle.current
+    return remember(base, compact) { PlayerArtistSourceStyle(base, compact) }
+}
+
 @Composable
 internal fun PlayerArtistSourceLine(
     artistName: String?,
@@ -589,18 +614,14 @@ internal fun PlayerArtistSourceLine(
     val cleanArtist = artistName?.trim().orEmpty()
     val cleanSource = sourceLabel.trim()
     if (cleanArtist.isEmpty() && cleanSource.isEmpty()) return
-    val artistSp = if (compact) 12.5.sp else 14.5.sp
-    val sourceSp = if (compact) 11.sp else 12.5.sp
+    val style = rememberPlayerArtistSourceStyle(compact)
     val source: @Composable () -> Unit = {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (platform != null) PlatformIcon(platform, Modifier.size(if (compact) 12.dp else 14.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(style.iconGap)) {
+            if (platform != null) PlatformIcon(platform, Modifier.size(style.iconSize))
             Text(
                 text = cleanSource,
                 color = c.muted.copy(alpha = .90f),
-                fontSize = sourceSp,
-                lineHeight = sourceSp * 1.32f,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 0.2.sp,
+                style = style.source,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -609,21 +630,19 @@ internal fun PlayerArtistSourceLine(
     PrismPrimaryFirstRow(
         modifier = modifier,
         fillMaxWidth = false,
-        gap = 7.dp,
+        gap = style.gap,
         minPrimaryWidth = 80.dp,
         foldThreshold = 120.dp,
         primary = {
             if (cleanArtist.isEmpty()) source() else Text(
                 text = cleanArtist,
                 color = c.foreground.copy(alpha = .88f),
-                fontSize = artistSp,
-                lineHeight = artistSp * 1.32f,
-                fontWeight = FontWeight.Medium,
+                style = style.artist,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         },
-        separator = { Text("·", color = c.muted.copy(alpha = .68f), fontSize = artistSp, maxLines = 1) },
+        separator = { Text(style.separator, color = c.muted.copy(alpha = .68f), style = style.separatorStyle, maxLines = 1) },
         secondary = if (cleanArtist.isNotEmpty() && cleanSource.isNotEmpty()) source else null,
     )
 }

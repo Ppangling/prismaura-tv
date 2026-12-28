@@ -233,8 +233,9 @@ internal fun rememberPrismPlayerStageMetrics(
         fontWeight = FontWeight.SemiBold,
         letterSpacing = (-0.4).sp,
     )
+    val metaStyle = rememberPlayerArtistSourceStyle(compactIdentity)
     val lockupText = remember(
-        measurer, density, title, artistName, qualityText, sourceLabel,
+        measurer, density, title, artistName, qualityText, sourceLabel, metaStyle,
         priorityStatusHeadline, priorityStatusHasIndicator, reserveStreamTitle, textMax, compactIdentity, centeredCover, centeredTitleTypo,
     ) {
         with(density) {
@@ -242,21 +243,21 @@ internal fun rememberPrismPlayerStageMetrics(
             val titleWidth = measurer.measure(
                 title, centeredTitleStyle, maxLines = centeredTitleTypo.maxLines, constraints = constraints,
             ).size.width
-            val artistWidth = artistName?.let {
-                measurer.measure(it, TextStyle(fontSize = if (compactIdentity) 12.5.sp else 14.5.sp), maxLines = 1, constraints = constraints).size.width
-            } ?: 0
-            // Reserve the platform icon and the separator even when the title is very short.
+            fun lineWidth(text: String, style: TextStyle) =
+                measurer.measure(text, style, maxLines = 1, constraints = constraints).size.width
+            val artistWidth = if (artistName.isNullOrBlank()) 0 else lineWidth(artistName.trim(), metaStyle.artist)
             val sourceWidth = if (sourceLabel.isNotBlank()) {
-                val style = TextStyle(fontSize = if (compactIdentity) 11.sp else 12.5.sp, letterSpacing = 0.2.sp, fontWeight = FontWeight.Medium)
-                val label = measurer.measure(sourceLabel, style, maxLines = 1, constraints = constraints).size.width
-                val separator = if (artistWidth > 0) 14.dp + (if (compactIdentity) 12.5.sp else 14.5.sp).toDp() * .5f else 0.dp
-                label + (separator + if (compactIdentity) 16.dp else 18.dp).roundToPx()
+                // Each gap is rounded separately by PrismPrimaryFirstRow and Row.
+                val separator = if (artistWidth > 0) {
+                    lineWidth(metaStyle.separator, metaStyle.separatorStyle) + 2 * metaStyle.gap.roundToPx()
+                } else 0
+                separator + metaStyle.iconSize.roundToPx() + metaStyle.iconGap.roundToPx() +
+                    lineWidth(sourceLabel.trim(), metaStyle.source)
             } else 0
             val pillWidth = if (qualityText.isNotBlank()) {
                 val basePill = minOf(
                     124.dp.roundToPx(),
-                    measurer.measure(qualityText, TextStyle(fontSize = 11.sp), maxLines = 1, constraints = constraints).size.width +
-                        26.dp.roundToPx(),
+                    lineWidth(qualityText, TextStyle(fontSize = 11.sp)) + 26.dp.roundToPx(),
                 )
                 if (compactIdentity && centeredCover) basePill + 108.dp.roundToPx() else basePill
             } else 0
