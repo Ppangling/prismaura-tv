@@ -285,7 +285,7 @@ internal fun HomeSongVinylBackdrop(
  * Room 06.4 editorial zero-source welcome foreground matching `08-未添加音源.png`:
  * - Serif headline `从音源开始` (or `启用音源，继续听歌` when installed sources are all disabled).
  * - Concise muted intro copy.
- * - Primary solid pill `+ 添加音源` paired beside quiet inline link `音源管理 ›`.
+ * - Primary solid pill `+ 添加音源` paired beside quiet inline link `我还没有音源 ›`.
  * - Preserves full L2 `320×480 @ 1.30x` & short car strip safety.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -308,13 +308,15 @@ internal fun HomeEmptySourceCanvas(
     val title = if (installed) "启用音源，继续听歌" else "从音源开始"
     val primaryLabel = if (installed) "管理音源" else "添加音源"
     val primaryIcon = if (installed) "layers" else "plus"
-    val secondaryLabel = if (installed) "查看使用指南" else "音源管理"
+    val secondaryLabel = if (installed) "查看使用指南" else "我还没有音源"
 
     val bodyText = when {
         installed && (isPortraitPhone || isShort) ->
             "已安装的音源均已停用。重新启用后，即可继续搜索和播放。"
         installed ->
             "已安装的音源均已停用。\n重新启用后，即可继续搜索和播放。"
+        viewport.isTv ->
+            "添加可信的音乐插件或订阅，就能搜索和播放。\n可以用手机扫码填写地址。"
         isPortraitPhone || isShort ->
             "音源是连接音乐服务的插件。添加可信的插件或订阅，就能搜索和播放。"
         else ->

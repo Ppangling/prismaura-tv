@@ -809,9 +809,7 @@ internal fun HomePage(
                                     primaryModifier = primaryEmptyMod,
                                     secondaryModifier = secondaryEmptyMod,
                                     onPrimary = { actions.openSources(!installed) },
-                                    onSecondary = {
-                                        if (installed) actions.showGuide() else actions.openSources(false)
-                                    },
+                                    onSecondary = actions.showGuide,
                                     modifier = if (state.updateVersion == null) Modifier.weight(1f) else Modifier,
                                 )
                             } else {

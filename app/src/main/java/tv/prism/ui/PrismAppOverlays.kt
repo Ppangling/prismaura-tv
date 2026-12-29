@@ -95,7 +95,6 @@ internal fun rememberPrismOverlayState(): PrismOverlayState = remember {
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SourceGuideDialogHost(
     open: Boolean,
@@ -119,19 +118,11 @@ internal fun SourceGuideDialogHost(
         Text("如何添加音源？", color = c.foreground, fontSize = 18.sp)
         Text(
             if (isHandset) "进入设置 → 音源 → 添加音源，直接粘贴插件或订阅地址即可完成添加。"
-            else "${hostInputPhrase}，或直接用同一局域网下的手机扫左侧二维码粘贴填写，最后在${hostConfirmLabel}确认添加。",
+            else "${hostInputPhrase}，或直接用同一局域网下的手机扫添加页的二维码粘贴填写，最后在${hostConfirmLabel}确认添加。",
             color = c.muted,
             fontSize = 15.sp,
         )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            PrismAction("我有地址，去添加", onOpenSourcesAdd, Modifier.focusRequester(guideFocus), primary = true)
-            if (!isHandset) {
-                PrismAction("扫码手机填写", onOpenSourcesAdd, icon = "qr")
-            }
-        }
+        PrismAction("去添加音源", onOpenSourcesAdd, Modifier.focusRequester(guideFocus), primary = true)
     }
 }
 

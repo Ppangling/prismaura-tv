@@ -1641,7 +1641,11 @@ class TvExperienceTest {
             }
             label("添加音源", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
-            label("音源管理", focused = true)
+            label("我还没有音源", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            label("去添加音源", focused = true)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            label("我还没有音源", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
             label("添加音源", focused = true)
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
