@@ -168,7 +168,7 @@
 
 | 实体类型 | 常用字段 | 说明 |
 | --- | --- | --- |
-| 歌曲 (`MusicItem`) | `id`、`title`、`artist`、`album`、`artwork`、`duration`（**秒**）、`alias?`、`qualities?`、`url?`、`rawLrc?`、`lrc?` | Prism 约定：没有固定结束时间的直播流将 `duration` 设为负数，播放器显示 `LIVE`，隐藏计时和进度滑块，禁用跳转，重新连接时从直播默认位置开始。直播流提供 ICY `StreamTitle` 时，播放页和手机遥控会随播更新节目标题，队列和收藏保留原台名。未知时长使用 `0` 或省略。封面兼容 `coverImg` 回退；可选 Prism 字段见 §4.3 / §4.4 |
+| 歌曲 (`MusicItem`) | `id`、`title`、`artist`、`album`、`artwork`、`duration`（**秒**）、`alias?`、`qualities?`、`url?`、`rawLrc?`、`lrc?` | 按 Prism 的扩展约定，没有固定结束时间的直播流将 `duration` 设为负数。播放器显示「直播」，隐藏计时和进度滑块，禁用跳转，重新连接时从直播默认位置开始。现场录音填写实际时长，歌名中的 `Live` 不会触发直播模式。未知时长使用 `0` 或省略。直播流提供 ICY `StreamTitle` 时，播放页和手机遥控会随播更新节目标题，队列和收藏保留原台名。封面兼容 `coverImg` 回退，可选 Prism 字段见 §4.3 / §4.4 |
 | 歌手 (`Entity`) | `id`、`name`、`avatar`、`description`、`fans?`、`worksNum?` | 展示名兼容 `title` / `name` |
 | 专辑 (`Entity`) | `id`、`title`、`artist`、`artwork`、`date`、`worksNum`、`description` | 封面兼容 `coverImg` 回退 |
 | 歌单 (`Entity`) | `id`、`title`、`artwork`、`description`、`worksNum` | 封面兼容 `coverImg` 回退；缺失字段不展示、不伪造 |
