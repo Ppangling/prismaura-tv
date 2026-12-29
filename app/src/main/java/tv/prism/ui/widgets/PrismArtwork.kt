@@ -11,6 +11,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -26,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.imageLoader
+import coil.memory.MemoryCache
 import coil.request.ImageRequest
 import coil.size.Precision
 import java.util.Locale
@@ -442,14 +445,25 @@ internal fun MusicArtwork(
 
     Box(modifier.then(backdropModifier)) {
         if (hasArtwork && (!rapidNavigation || loaded)) {
+            // Reuse only this cover's decoded shelf/row image, including during a URL fallback.
+            val thumbnail = remember(imageLoader, activeArtwork, decodePx) {
+                if (decodePx == null || decodePx >= 720) {
+                    imageLoader.memoryCache?.let { cache ->
+                        listOf(280, 180, 128).firstNotNullOfOrNull { px ->
+                            cache[MemoryCache.Key("$activeArtwork#s$px")]?.bitmap
+                        }?.let { BitmapPainter(it.asImageBitmap()) }
+                    }
+                } else null
+            }
             AsyncImage(
                 imageLoader = imageLoader,
                 model = coverRequest(
                     url = source.url,
                     sampleSize = decodePx,
-                    placeholderCacheKey = source.placeholderCacheKey,
                     cacheKeyBase = source.cacheIdentityUrl,
                 ),
+                placeholder = thumbnail,
+                error = thumbnail,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -460,13 +474,11 @@ internal fun MusicArtwork(
                 },
                 onError = {
                     if (!source.fallbackOnError()) {
-                        if (!useFallback) {
+                        if (!useFallback && hasFallback) {
                             primaryFailed = true
-                            loaded = false
-                            loadFailed = !hasFallback
                         } else {
-                            loaded = false
-                            loadFailed = true
+                            loaded = thumbnail != null
+                            loadFailed = thumbnail == null
                         }
                     }
                 },
