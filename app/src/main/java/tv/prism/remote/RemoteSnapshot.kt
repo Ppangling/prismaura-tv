@@ -133,6 +133,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
         personalRadarLoading: Boolean = false,
         queueEntryIds: List<String> = emptyList(),
         streamTitle: String = "",
+        mvResolving: Boolean = false,
     ) {
         val song = queue.getOrNull(queueIndex)
         val cursor = order.indexOf(queueIndex).coerceAtLeast(0)
@@ -232,6 +233,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             .put("seekable", if (mvActive) seekable else (duration >= 0 && seekable && !phase.holdControls))
             .put("hasMv", hasMv)
             .put("mvActive", mvActive)
+            .put("mvResolving", mvResolving)
             .put("mvTitle", mvTitle)
             .put("mvArtist", mvArtist)
             .put("mvQuality", mvQuality)

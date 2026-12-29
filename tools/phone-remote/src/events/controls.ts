@@ -129,7 +129,10 @@ export function bindControlsEvents() {
   $("pick-lyrics").addEventListener("click", showLyricSources);
   $("lyric-source-btn").addEventListener("click", showLyricSources);
   $("find-lyrics").addEventListener("click", showLyricSearch);
-  $("mv").addEventListener("click", function(){ sendControl("mv", sessionState.snapshot && sessionState.snapshot.mvActive ? "closeMv" : "openMv"); });
+  $("mv").addEventListener("click", function(){
+    var s = sessionState.snapshot;
+    sendControl("mv", s && (s.mvActive || s.mvResolving) ? "closeMv" : "openMv");
+  });
   $("mv-restart").addEventListener("click", function(){ sendControl("mv-restart", "mvRestart"); });
   $("mv-loop").addEventListener("click", function(){ sendControl("mv-loop", "mvLoop"); });
   $("mv-speed").addEventListener("click", function(){ sendControl("mv-speed", "mvSpeed"); });

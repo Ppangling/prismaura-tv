@@ -72,8 +72,6 @@ internal fun MainActivity.openPhoneRemoteHub(
     onRecordOrigin: (Pair<String, FocusRequester>?) -> Unit,
     onClearReturnFromPlayerSearch: () -> Unit,
     onResetDiscoveryRoot: () -> Unit,
-    onOpenMv: (Song) -> Unit,
-    onCloseMv: () -> Unit,
 ) {
     onRecordOrigin(origin?.let { page to it })
     val resolvedEntry = entry ?: when {
@@ -101,7 +99,7 @@ internal fun MainActivity.openPhoneRemoteHub(
         val effectivePartyMode = { sessionPartyOnly || partyMode }
         fun seekAudio(target: Long) {
             val duration = timelineDurationMs
-            require(duration >= 0) { "直播不支持跳转" }
+            require(duration >= 0) { "直播节目无法快进或回退" }
             seekPlayback(target.coerceIn(0L, duration.takeIf { it > 0 } ?: target))
         }
         fun requireMoveAvailable(target: Int, next: Boolean) {
@@ -259,9 +257,11 @@ internal fun MainActivity.openPhoneRemoteHub(
                                 it.id == current.pluginId && it.enabled && it.capabilities.has("mvSource")
                             }
                         ) { "当前歌曲暂不支持 MV" }
-                        onOpenMv(current)
+                        mvController.openMv(current)
                     } else if (activeMv != null) {
-                        onCloseMv()
+                        mvController.closeMv()
+                    } else {
+                        mvController.cancelPendingOpen()
                     }
                 },
                 mvAction = { cmd ->
@@ -322,13 +322,13 @@ internal fun MainActivity.openPhoneRemoteHub(
                 },
                 showPlayer = { open ->
                     if (open) {
-                        if (activeMv != null) onCloseMv()
+                        if (activeMv != null) mvController.closeMv()
                         require(queue.isNotEmpty()) { "当前没有正在播放的歌曲" }
                     }
                     playerOpen = open
                 },
                 page = { destination ->
-                    if (activeMv != null) onCloseMv()
+                    if (activeMv != null) mvController.closeMv()
                     onClearReturnFromPlayerSearch()
                     if (destination == "discover") onResetDiscoveryRoot()
                     page = destination

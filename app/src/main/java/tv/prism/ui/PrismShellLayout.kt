@@ -800,6 +800,8 @@ internal fun BoxScope.PrismShellStatusOverlay(
             activity.statusToken == 0 ||
                 (activity.statusToken == activity.playbackFailureToken &&
                     (activity.playerOpen || (activity.page == "home" && activity.queue.isNotEmpty()))) ||
+                (activity.playerOpen && activity.playbackPhase == PlaybackPhase.WaitingForNetwork &&
+                    activity.status == PlaybackPhase.WaitingForNetwork.message) ||
                 activity.playerScreenOff || overlays.contentMenuOpen ||
                 (!activity.playerOpen && (
                     activity.status.startsWith("找到 ") ||

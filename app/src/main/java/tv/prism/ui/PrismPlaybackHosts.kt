@@ -48,6 +48,8 @@ internal class MvOverlayController(
     private val activity: MainActivity,
 ) {
     var mvResolving by mutableStateOf(false)
+        private set
+    private var openingStatusToken = -1
     private var mvRequestToken by mutableIntStateOf(0)
     private var mvJob: Job? = null
     var mvSwitchNotice by mutableStateOf<Pair<Int, String>?>(null)
@@ -68,14 +70,16 @@ internal class MvOverlayController(
         resumeAfterMv = false
     }
 
-    fun cancelPendingOpen() {
-        if (!mvResolving || activity.activeMv != null) return
+    fun cancelPendingOpen(): Boolean {
+        if (!mvResolving || activity.activeMv != null) return false
         mvRequestToken++
         mvJob?.cancel()
         mvJob = null
         mvResolving = false
         mvQualitySwitching = ""
         mvSwitchNotice = null
+        if (activity.statusToken == openingStatusToken) activity.reportPlayback("")
+        return true
     }
 
     fun closeMv() {
@@ -125,7 +129,6 @@ internal class MvOverlayController(
     ) {
         if (song == null || mvResolving) return
         val switchingSame = qualityOverride != null && activity.activeMv != null && activity.activeMvSong?.key == song.key
-        val initialPlayIntent = activity.effectivePlayIntent()
         val prefs = activity.getSharedPreferences("mv_progress", android.content.Context.MODE_PRIVATE)
         val savedQuality = prefs.getString("pref_mv_quality", null)
         val token = ++mvRequestToken
@@ -135,15 +138,18 @@ internal class MvOverlayController(
         mvJob = activity.lifecycleScope.launch {
             if (switchingSame) mvSwitchNotice = token to "正在切换至 ${mvQualityLabel(qualityOverride!!)}…"
             else if (activity.activeMv != null) mvSwitchNotice = token to "正在加载 MV…"
-            else if (activity.playerOpen) activity.reportPlayback("正在解析 MV…")
-            else activity.status = "正在加载 MV：${song.title}"
+            else {
+                activity.reportPlayback(if (activity.playerOpen) "正在解析 MV…" else "正在加载 MV：${song.title}")
+                openingStatusToken = activity.statusToken
+            }
             try {
                 val source = withTimeoutOrNull(15_000) {
                     activity.plugins.resolveVideo(song, preferredQuality = savedQuality, selectedQuality = qualityOverride)
                 } ?: error("音源没有返回可播放的 MV 地址，或请求已超时")
                 if (token != mvRequestToken) return@launch
                 if (activity.activeMv == null) {
-                    resumeAfterMv = activity.effectivePlayIntent() || initialPlayIntent
+                    // Sample immediately before taking audio focus. A pause during resolution wins.
+                    resumeAfterMv = activity.effectivePlayIntent()
                 }
                 activity.playerScreenOff = false
                 activity.cancelStreamSwapImpl()
@@ -197,19 +203,14 @@ internal class MvOverlayController(
 }
 
 @Composable
-internal fun MainActivity.rememberMvOverlayController(): MvOverlayController {
-    val controller = remember(this) { MvOverlayController(this) }
-    val currentTrackKey = queue.getOrNull(queueIndex)?.key
-    LaunchedEffect(currentTrackKey) {
-        controller.mvError = ""
-        controller.cancelPendingOpen()
+internal fun MainActivity.MvOverlayEffects() {
+    LaunchedEffect(queue.getOrNull(queueIndex)?.key, ActiveQueue.entryIdAt(queueIndex)) {
+        mvController.mvError = ""
+        mvController.cancelPendingOpen()
     }
     LaunchedEffect(activeMv) {
-        if (activeMv == null) {
-            controller.resetWhenMvClosed()
-        }
+        if (activeMv == null) mvController.resetWhenMvClosed()
     }
-    return controller
 }
 
 internal fun MainActivity.openPlayerSources(song: Song, overlays: PrismOverlayState) {
@@ -228,7 +229,6 @@ internal fun MainActivity.PrismFullscreenPlayerHost(
     mvCapableIds: Set<String>,
     libraryState: LibraryState,
     visibleLyrics: List<LyricLine>,
-    mvController: MvOverlayController,
     overlays: PrismOverlayState,
     motionEnabled: Boolean,
     visualTier: AuraVisualTier,
@@ -354,7 +354,12 @@ internal fun MainActivity.PrismFullscreenPlayerHost(
                             },
                             onFullVisualChange = { playerFullVisual = it },
                             onScreenOff = { playerScreenOff = true; screenOffSettled = false },
-                            onBack = { playerMenuRestoreRow = null; playerOpen = false },
+                            onBack = {
+                                if (!mvController.cancelPendingOpen()) {
+                                    playerMenuRestoreRow = null
+                                    playerOpen = false
+                                }
+                            },
                             onPlay = { togglePlayback() },
                             onPrevious = { step(-1) },
                             onNext = { step(1) },
@@ -471,7 +476,6 @@ internal fun MainActivity.PrismFullscreenPlayerHost(
 internal fun MainActivity.PrismMvPlayerHost(
     mvCapableIds: Set<String>,
     visibleLyrics: List<LyricLine>,
-    mvController: MvOverlayController,
 ) {
     val source = activeMv ?: return
     val mvSong = activeMvSong ?: queue.getOrNull(queueIndex)

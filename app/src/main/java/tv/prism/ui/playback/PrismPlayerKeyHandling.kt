@@ -143,10 +143,11 @@ internal fun Modifier.prismPlayerKeyHandling(
     menuOpen: Boolean,
     fullVisual: Boolean,
     immersive: Boolean,
+    idleGallery: Boolean,
     controlsVisible: () -> Boolean,
     onControlsVisibleChange: (Boolean) -> Unit,
     l2Bar: () -> Boolean,
-    onL2BarChange: (Boolean) -> Unit,
+    onWakeFullVisual: () -> Unit,
     onBumpL2Tick: () -> Unit,
     onBumpInteraction: () -> Unit,
     onExitFullVisual: () -> Unit,
@@ -211,7 +212,8 @@ internal fun Modifier.prismPlayerKeyHandling(
         }
         return@onPreviewKeyEvent true
     }
-    if (fullVisual && visible && !mvOpen && !popupOpen && !menuOpen &&
+    // Let the normal wake handler consume the entire first press after automatic entry.
+    if (fullVisual && (!idleGallery || l2Bar()) && visible && !mvOpen && !popupOpen && !menuOpen &&
         (event.key == Key.DirectionUp || event.key == Key.DirectionDown)) {
         val scrollDir = if (event.key == Key.DirectionUp) -1 else 1
         val reader = if (immersive) lyricReader else null
@@ -281,8 +283,7 @@ internal fun Modifier.prismPlayerKeyHandling(
     if (navigation && (if (fullVisual) !l2Bar() else !controlsVisible())) {
         onWakeKeyChange(event.key)
         if (fullVisual) {
-            onL2BarChange(true)
-            onBumpL2Tick()
+            onWakeFullVisual()
         } else {
             onControlsVisibleChange(true)
             onBumpInteraction()

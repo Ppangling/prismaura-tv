@@ -164,6 +164,7 @@ export interface RemoteSnapshot {
   seekable: boolean;
   hasMv: boolean;
   mvActive: boolean;
+  mvResolving?: boolean;
   mvTitle: string;
   mvArtist: string;
   mvQuality: string;

@@ -273,8 +273,8 @@ internal fun BoxScope.PlayerTransportDeck(
                 if (duration < 0) {
                     // Keep the remote's play/pause focus target without a seek thumb or range.
                     val colors = LocalPrismColors.current
-                    Spacer(Modifier.fillMaxWidth().height(if (visualProgressFocused) 2.dp else 1.dp)
-                        .background(if (visualProgressFocused) colors.accent else colors.line))
+                    Spacer(Modifier.fillMaxWidth().height(1.dp)
+                        .background(if (visualProgressFocused) colors.accent.copy(alpha = .65f) else colors.line.copy(alpha = .45f)))
                 } else ProgressRail(
                     progress = { if (duration > 0) (transportClock.value.toFloat() / duration).coerceIn(0f, 1f) else 0f },
                     focused = visualProgressFocused,

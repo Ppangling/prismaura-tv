@@ -59,6 +59,7 @@ import tv.prism.sources.SyncResult
 import tv.prism.ui.DEFAULT_CUSTOM_THEME_HUE
 import tv.prism.ui.DeviceProfile
 import tv.prism.ui.LibraryViewModel
+import tv.prism.ui.MvOverlayController
 import tv.prism.ui.PluginViewModel
 import tv.prism.ui.SearchViewModel
 import tv.prism.ui.SettingsViewModel
@@ -150,7 +151,14 @@ class MainActivity : ComponentActivity() {
     internal val pluginViewModel by viewModels<PluginViewModel>()
     internal val settingsViewModel by viewModels<SettingsViewModel>()
     internal var playerFullVisual by mutableStateOf(false)
-    internal var playerOpen by mutableStateOf(false)
+    internal val mvController = MvOverlayController(this)
+    private var playerVisible by mutableStateOf(false)
+    internal var playerOpen: Boolean
+        get() = playerVisible
+        set(value) {
+            if (playerVisible && !value) mvController.cancelPendingOpen()
+            playerVisible = value
+        }
     internal var activeMv by mutableStateOf<VideoSource?>(null)
     internal var activeMvSong by mutableStateOf<Song?>(null)
     internal var mvRemote by mutableStateOf<MvRemoteSession?>(null)

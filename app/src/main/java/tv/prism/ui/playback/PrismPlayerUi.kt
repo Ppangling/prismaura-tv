@@ -170,7 +170,7 @@ internal fun PrismPlayer(
         }
     }
     val immersive = visualMode == PlayerVisualMode.Immersion
-    val gallery = visualMode == PlayerVisualMode.Gallery
+    val gallery = visualMode == PlayerVisualMode.Gallery || visualMode == PlayerVisualMode.IdleGallery
     var menuOpen by remember { mutableStateOf(menuStartRow != null) }
     var menuRow by remember { mutableStateOf(menuStartRow) }
     var viewsMenuOpen by remember { mutableStateOf(false) }
@@ -200,6 +200,7 @@ internal fun PrismPlayer(
     var playFocused by remember { mutableStateOf(false) }
     var interaction by remember { mutableIntStateOf(0) }
     var browseTick by remember { mutableIntStateOf(0) }
+    BackHandler(enabled = visible && mvResolving && !fullVisual && !mvOpen && !popupOpen && !menuOpen, onBack = onBack)
     BackHandler(enabled = visible && fullVisual && !mvOpen && !popupOpen && !menuOpen) {
         visualMode = PlayerVisualMode.Standard
         interaction++
@@ -234,6 +235,7 @@ internal fun PrismPlayer(
     var draggingRail by remember(song?.key, visualMode, supportsSeek) { mutableStateOf(false) }
     val seekHint = when {
         repeatingSeek || draggingRail -> "松开跳转"
+        seekNotice > 0 && duration < 0 -> "直播节目无法快进或回退"
         seekNotice > 0 && !supportsSeek -> "当前音源暂不支持跳转"
         else -> ""
     }
@@ -372,7 +374,7 @@ internal fun PrismPlayer(
             streamTitle = streamTitle,
         )
     }
-    val needsAttention = phase.holdControls
+    val needsAttention = phase.holdControls || phase == PlaybackPhase.WaitingForNetwork || mvResolving
 
     LaunchedEffect(interaction, playing, visualMode, menuOpen, mvOpen, popupOpen, needsAttention, mvError, idleTimeout, visible, seekKey, draggingRail) {
         controlsVisible = true
@@ -389,7 +391,7 @@ internal fun PrismPlayer(
         when (playerIdleAction) {
             "immersion" -> visualMode = PlayerVisualMode.Immersion
             "screen_off" -> onScreenOff()
-            else -> visualMode = PlayerVisualMode.Gallery
+            else -> visualMode = PlayerVisualMode.IdleGallery
         }
     }
     val controlsAlpha = animateFloatAsState(
@@ -504,10 +506,15 @@ internal fun PrismPlayer(
         confirmKey = null
         onSongMenu(song, songControl)
     }
-    val fullVisualPrevious = {
+    fun showFullVisualControls() {
+        // Only the first wake after idle entry needs protection. Keep active gestures in their current mode.
+        if (!l2Bar && visualMode == PlayerVisualMode.IdleGallery) visualMode = PlayerVisualMode.Gallery
         l2Bar = true
         l2Level = 0
         l2Tick++
+    }
+    val fullVisualPrevious = {
+        showFullVisualControls()
         if (if (radioActive) queueIndex > 0 else queueSize > 1) {
             onPrevious()
             skipNotice = Triple(++skipToken, "prev", "上一首")
@@ -516,9 +523,7 @@ internal fun PrismPlayer(
         }
     }
     val fullVisualNext = {
-        l2Bar = true
-        l2Level = 0
-        l2Tick++
+        showFullVisualControls()
         if (queueSize > 1 || radioActive || personalRadarActive) {
             onNext()
             skipNotice = Triple(++skipToken, "next", "下一首")
@@ -566,9 +571,7 @@ internal fun PrismPlayer(
                 },
                 onWakeChrome = {
                     if (visualMode != PlayerVisualMode.Standard) {
-                        l2Bar = true
-                        l2Level = 0
-                        l2Tick++
+                        showFullVisualControls()
                     } else {
                         controlsVisible = true
                         interaction++
@@ -593,10 +596,11 @@ internal fun PrismPlayer(
                 menuOpen = menuOpen,
                 fullVisual = fullVisual,
                 immersive = immersive,
+                idleGallery = visualMode == PlayerVisualMode.IdleGallery,
                 controlsVisible = { controlsVisible },
                 onControlsVisibleChange = { controlsVisible = it },
                 l2Bar = { l2Bar },
-                onL2BarChange = { l2Bar = it },
+                onWakeFullVisual = ::showFullVisualControls,
                 onBumpL2Tick = { l2Tick++ },
                 onBumpInteraction = { interaction++ },
                 onExitFullVisual = { visualMode = PlayerVisualMode.Standard; interaction++ },
@@ -615,7 +619,7 @@ internal fun PrismPlayer(
                 progressFocused = progressFocused,
                 canSeek = canSeek,
                 explainUnavailable = explainUnavailable,
-                onBumpSeekNotice = { seekNotice++ },
+                onBumpSeekNotice = { if (duration >= 0 || seekNotice == 0) seekNotice++ },
                 stepPreview = ::stepPreview,
                 seekKey = { seekKey },
                 onSeekKeyChange = { seekKey = it },
@@ -660,7 +664,7 @@ internal fun PrismPlayer(
         }
         val stageOwnsPlaybackStatus = isPlaybackStatusStage
         val topTransportMessage = when {
-            mvResolving -> "正在解析 MV…"
+            mvResolving -> if (inTouchMode) "正在解析 MV…" else "正在解析 MV… · 返回取消"
             activeMvError.isNotBlank() -> "MV 暂不可用"
             stageOwnsPlaybackStatus -> ""
             playbackDetail.isNotBlank() -> playbackDetail
@@ -1039,11 +1043,11 @@ internal fun PrismPlayer(
             onNext = onNext,
             onFullVisualPrevious = fullVisualPrevious,
             onFullVisualNext = fullVisualNext,
-            onFullVisualInteraction = { l2Bar = true; l2Level = 0; l2Tick++ },
+            onFullVisualInteraction = ::showFullVisualControls,
             onExitFullVisual = { visualMode = PlayerVisualMode.Standard; interaction++ },
             onSeekUnavailable = {
                 if (phase == PlaybackPhase.Ready) seekNotice++
-                l2Bar = true; l2Level = 0; l2Tick++
+                showFullVisualControls()
             },
             onBrowseActivity = {
                 browseTick++

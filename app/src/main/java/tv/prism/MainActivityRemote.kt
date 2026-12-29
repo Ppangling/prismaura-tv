@@ -479,6 +479,7 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
     val shelves = tv.prism.ui.home.homeSectionOptions
 
     val activeMvActive = activeMv != null
+    val mvResolvingSnap = !effectivePartyMode && !activeMvActive && mvController.mvResolving
     val currentMvSong = activeMvSong ?: current
     val mvState = if (activeMvActive) mvRemote?.read() else null
     val hostLabel = tv.prism.ui.resolveHostDeviceLabel(this)
@@ -624,7 +625,7 @@ internal fun MainActivity.capturePhoneSnapshotEncoderImpl(
                     quality = qualitySnap, streamFormat = streamFormatSnap, streamTitle = streamTitleSnap,
                     mode = modeSnap, radioActive = radioActiveSnap,
                     favorite = favoriteSnap, qualities = qualities, phase = phaseSnap, advancing = advancingSnap,
-                    seekable = seekableSnap, hasMv = hasMvSnap, mvActive = activeMvActive,
+                    seekable = seekableSnap, hasMv = hasMvSnap, mvActive = activeMvActive, mvResolving = mvResolvingSnap,
                     mvTitle = mvTitleSnap, mvArtist = mvArtistSnap, mvSongKey = mvSongKeySnap,
                     mvQuality = mvQualitySnap, mvLoop = mvLoopSnap, mvSpeed = mvSpeedSnap,
                     mvFill = mvFillSnap, mvCanPrev = mvCanPrevSnap, mvCanNext = mvCanNextSnap,

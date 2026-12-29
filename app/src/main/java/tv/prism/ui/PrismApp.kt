@@ -211,7 +211,7 @@ internal fun MainActivity.PrismApp() {
     val showUpdatePrompt = updateState.release != null && !updateState.skipped && updateState.remind
 
     val overlays = rememberPrismOverlayState()
-    val mvController = rememberMvOverlayController()
+    MvOverlayEffects()
     val shellFocus = rememberPrismShellFocusState(
         selectedList = selectedList,
         libraryCloudSourceId = libraryCloudSourceId,
@@ -354,8 +354,6 @@ internal fun MainActivity.PrismApp() {
             onRecordOrigin = { overlays.phoneOrigin = it },
             onClearReturnFromPlayerSearch = { overlays.returnFromPlayerSearch = null },
             onResetDiscoveryRoot = ::resetDiscoveryRoot,
-            onOpenMv = { mvController.openMv(it) },
-            onCloseMv = mvController::closeMv,
         )
     }
 
@@ -787,7 +785,6 @@ internal fun MainActivity.PrismApp() {
                 mvCapableIds = mvCapableIds,
                 libraryState = libraryState,
                 visibleLyrics = visibleLyrics,
-                mvController = mvController,
                 overlays = overlays,
                 motionEnabled = motionEnabled,
                 visualTier = visualTier,
@@ -798,7 +795,6 @@ internal fun MainActivity.PrismApp() {
             PrismMvPlayerHost(
                 mvCapableIds = mvCapableIds,
                 visibleLyrics = visibleLyrics,
-                mvController = mvController,
             )
             PrismGlobalOverlaysHost(
                 overlays = overlays,

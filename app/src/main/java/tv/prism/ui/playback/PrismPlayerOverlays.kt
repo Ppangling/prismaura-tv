@@ -31,7 +31,7 @@ import tv.prism.playback.PlaybackPhase
 import tv.prism.playback.audioQualityLabel
 import tv.prism.ui.widgets.ChoicePopup
 
-internal enum class PlayerVisualMode { Standard, Immersion, Gallery }
+internal enum class PlayerVisualMode { Standard, Immersion, Gallery, IdleGallery }
 
 @Composable
 internal fun PrismPlayerOverlays(

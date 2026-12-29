@@ -295,6 +295,7 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
   var status = s.status || "";
   var routinePlayback = /^(正在播放|已暂停|上次听到|已有手机连入遥控)/.test(status) ||
     status === "播放完毕" ||
+    (!s.mvActive && s.playbackPhase === "WaitingForNetwork" && status === s.playbackMessage) ||
     (status === "正在连接播放器…" && s.playbackPhase !== "Connecting");
   $("status").textContent = party || scopedStatus || routinePlayback ? "" : status;
   $("status").hidden = !$("status").textContent;
@@ -421,6 +422,8 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
     $("pos").hidden = live;
     $("dur").classList.toggle("live", live);
     $("dur").textContent = live ? "直播" : clock(s.duration);
+    if (live) $("dur").setAttribute("aria-label", "直播节目无法快进或回退");
+    else $("dur").removeAttribute("aria-label");
     $("seek").setAttribute("aria-disabled", String(!canSeek()));
     $("seek").tabIndex = canSeek() ? 0 : -1;
     $("seek").setAttribute("aria-label", canSeek() ? "播放进度" : (party ? "播放进度（聚会点歌模式仅展示）" : "当前音源暂不可跳转"));
@@ -477,12 +480,13 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
     $("mv-fill").classList.toggle("on", !!s.mvFill);
     $("mv-fill").setAttribute("aria-pressed", String(!!s.mvFill));
     $("mv-fill-text").textContent = s.mvFill ? "铺满" : "适应";
-    $("mv").hidden = !(s.hasMv || inMv);
-    $("util").classList.toggle("has-mv", !inMv && !!s.hasMv);
+    var resolvingMv = !inMv && !!s.mvResolving;
+    $("mv").hidden = !(s.hasMv || inMv || resolvingMv);
+    $("util").classList.toggle("has-mv", !inMv && (!!s.hasMv || resolvingMv));
     $("mv").classList.toggle("on", inMv);
     $("mv").setAttribute("aria-pressed", String(inMv));
-    $("mv-text").textContent = inMv ? "退出MV" : "MV";
-    $("mv").setAttribute("aria-label", inMv ? "退出 MV" : "观看 MV");
+    $("mv-text").textContent = inMv ? "退出MV" : resolvingMv ? "取消MV" : "MV";
+    $("mv").setAttribute("aria-label", inMv ? "退出 MV" : resolvingMv ? "取消解析 MV" : "观看 MV");
   } else if ($("next-up-bar")) {
     $("next-up-bar").hidden = true;
   }

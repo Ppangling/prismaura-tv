@@ -143,12 +143,13 @@ internal fun rememberTrackSpotlight(songKey: String?, holdMs: Long): Boolean {
     var trackSpotlight by remember { mutableStateOf(false) }
     var lastSongKey by remember { mutableStateOf(songKey) }
     LaunchedEffect(songKey) {
-        if (songKey != null && lastSongKey != null && songKey != lastSongKey) {
-            trackSpotlight = true
+        trackSpotlight = songKey != null && lastSongKey != null && songKey != lastSongKey
+        // A second skip cancels the delay, so commit the new identity before suspending.
+        lastSongKey = songKey
+        if (trackSpotlight) {
             delay(holdMs)
             trackSpotlight = false
         }
-        lastSongKey = songKey
     }
     return trackSpotlight
 }
