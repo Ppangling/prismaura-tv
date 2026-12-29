@@ -856,7 +856,7 @@ internal fun PrismPlayer(
             onProgressFocusedChange = { progressFocused = it },
             onPlayFocusedChange = { playFocused = it },
             playing = playing && !fullVisualSettled,
-            playbackFailed = phase == PlaybackPhase.Failed,
+            phase = phase,
             playMode = playMode,
             visible = visible,
             controlsVisible = controlsVisible,

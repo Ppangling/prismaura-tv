@@ -312,7 +312,7 @@ internal fun AmbientGallery(
                 clock = clock,
                 duration = duration,
                 paused = transportPaused,
-                failed = phase == PlaybackPhase.Failed,
+                phase = phase,
                 level = level,
                 barVisible = barVisible,
                 motion = motion,

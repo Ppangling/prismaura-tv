@@ -98,6 +98,8 @@ import tv.prism.ui.widgets.AuraVisualTier
 import tv.prism.ui.widgets.Glyph
 import tv.prism.ui.widgets.LocalAuraFrameClock
 import tv.prism.ui.widgets.LocalAuraMotion
+import tv.prism.ui.widgets.LocalPlaybackActive
+import tv.prism.ui.widgets.decorativeMotionFps
 import tv.prism.ui.widgets.intervalMsToClockFps
 import tv.prism.ui.widgets.rememberAuraFrameTimeMs
 import tv.prism.ui.widgets.LocalAuraVisualTier
@@ -111,6 +113,8 @@ import tv.prism.ui.widgets.rememberFavoriteHeartMotion
 import tv.prism.ui.widgets.rememberVisualFocusActive
 import tv.prism.ui.widgets.rememberVisualHoverActive
 import tv.prism.ui.widgets.tvClickable
+import kotlin.math.PI
+import kotlin.math.cos
 
 internal val EaseOutCubic = Easing { t -> 1f - (1f - t) * (1f - t) * (1f - t) }
 internal val EaseInQuad = Easing { t -> t * t }
@@ -389,15 +393,21 @@ internal fun PlayerQuietBackButton(
 }
 
 @Composable
-internal fun ClockText(clock: State<Long>, duration: Long, forward: Boolean) {
+internal fun ClockText(clock: State<Long>, duration: Long, forward: Boolean, liveActive: Boolean = false) {
     if (forward && duration < 0) return
     val c = LocalPrismColors.current
     val viewport = LocalPrismViewport.current
     val spacious = !viewport.isCompactWidth && !viewport.isShortHeight
     val fontSize = if (spacious) 14.sp else 12.sp
     if (duration < 0) {
+        val pulse = liveActive && LocalPlaybackActive.current && LocalAuraMotion.current
+        val frame = rememberAuraFrameTimeMs(active = pulse, targetFps = decorativeMotionFps(LocalAuraVisualTier.current))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Box(Modifier.size(5.dp).background(c.accent, CircleShape))
+            Canvas(Modifier.size(11.dp)) {
+                val halo = if (pulse) .20f - .08f * cos(2 * PI * (frame.value % 2800L) / 2800.0).toFloat() else .12f
+                drawCircle(c.accent, alpha = halo)
+                drawCircle(c.accent, radius = 2.5.dp.toPx())
+            }
             Text("直播", color = c.accent, fontSize = fontSize, fontWeight = FontWeight.Medium, maxLines = 1)
         }
         return

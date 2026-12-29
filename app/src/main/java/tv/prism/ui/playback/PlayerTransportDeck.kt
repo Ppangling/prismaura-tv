@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import tv.prism.playback.PlaybackMode
+import tv.prism.playback.PlaybackPhase
 import tv.prism.ui.widgets.LocalPrismColors
 import tv.prism.ui.widgets.rememberVisualFocusActive
 
@@ -133,7 +134,7 @@ internal fun BoxScope.PlayerTransportDeck(
     onProgressFocusedChange: (Boolean) -> Unit,
     onPlayFocusedChange: (Boolean) -> Unit,
     playing: Boolean,
-    playbackFailed: Boolean = false,
+    phase: PlaybackPhase,
     playMode: PlaybackMode,
     visible: Boolean,
     controlsVisible: Boolean,
@@ -282,7 +283,7 @@ internal fun BoxScope.PlayerTransportDeck(
                 )
             }
             Spacer(Modifier.width(clockGap))
-            ClockText(transportClock, duration, forward = false)
+            ClockText(transportClock, duration, forward = false, liveActive = chromeEnabled && playing && phase == PlaybackPhase.Ready)
         }
         val availRowW = (innerWidth - effPadX * 2).coerceAtLeast(180.dp)
         val buttonRowTopPad = if (ultraShort) 2.dp else 8.dp
@@ -352,7 +353,7 @@ internal fun BoxScope.PlayerTransportDeck(
                     PlayButton(
                         playing = playing,
                         onClick = onPlay,
-                        retry = playbackFailed,
+                        retry = phase == PlaybackPhase.Failed,
                         modifier = Modifier
                             .focusRequester(playFocus)
                             .then(rememberControl(playFocus))
@@ -537,7 +538,7 @@ internal fun BoxScope.PlayerTransportDeck(
                     PlayButton(
                         playing = playing,
                         onClick = onPlay,
-                        retry = playbackFailed,
+                        retry = phase == PlaybackPhase.Failed,
                         modifier = Modifier
                             .focusRequester(playFocus)
                             .then(rememberControl(playFocus))

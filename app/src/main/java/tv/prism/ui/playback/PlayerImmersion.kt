@@ -317,7 +317,7 @@ internal fun BoxScope.ImmersionBottomDeck(
     clock: State<Long>,
     duration: Long,
     paused: Boolean,
-    failed: Boolean = false,
+    phase: PlaybackPhase,
     level: Int,
     barVisible: Boolean,
     motion: Boolean,
@@ -339,6 +339,8 @@ internal fun BoxScope.ImmersionBottomDeck(
     labelPrefix: String = "immersion",
 ) {
     val c = LocalPrismColors.current
+    val failed = phase == PlaybackPhase.Failed
+    val liveActive = barVisible && level == 0 && !paused && phase == PlaybackPhase.Ready
     val railAlpha by animateFloatAsState(
         if (level > 1) 0f else 1f,
         tween(if (motion) 420 else 0, easing = FastOutSlowInEasing),
@@ -466,7 +468,7 @@ internal fun BoxScope.ImmersionBottomDeck(
                     }
                 }
                 Box(Modifier.align(Alignment.CenterEnd)) {
-                    ClockText(clock, duration, forward = false)
+                    ClockText(clock, duration, forward = false, liveActive = liveActive)
                 }
             }
         } else {
@@ -499,7 +501,7 @@ internal fun BoxScope.ImmersionBottomDeck(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
                 )
-                ClockText(clock, duration, forward = false)
+                ClockText(clock, duration, forward = false, liveActive = liveActive)
             }
         }
     }
@@ -938,7 +940,7 @@ internal fun Immersion(
                 clock = clock,
                 duration = duration,
                 paused = transportPaused,
-                failed = phase == PlaybackPhase.Failed,
+                phase = phase,
                 level = level,
                 barVisible = barVisible,
                 motion = motion,

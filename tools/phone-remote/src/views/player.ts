@@ -160,6 +160,9 @@ function paintProgress(){
 export function startProgress(){
   if (playbackState.progressFrame) cancelAnimationFrame(playbackState.progressFrame);
   playbackState.progressFrame = 0;
+  var s = sessionState.snapshot;
+  $("dur").classList.toggle("pulsing", !!(s && s.queueSize && !s.mvActive && s.duration < 0 &&
+    s.advancing && !document.hidden && navigationState.tab === "play" && !sessionState.disconnects));
   if (document.hidden) return;
   if (navigationState.tab === "play") paintProgress();
   else if (!$("mini").hidden){

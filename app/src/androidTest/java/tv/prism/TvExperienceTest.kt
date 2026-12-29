@@ -442,9 +442,27 @@ class TvExperienceTest {
             }
             label("播放进度", focused = true)
 
-            // 1. Immersion mode: center pause/resume circular emblem stays pixel-locked, then Down/Up skips tracks
-            val immersionBtn = label("沉浸")
-            assertTrue(immersionBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            suspend fun openView(name: String) {
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+                label("视图", focused = true)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+                label("标准播放", focused = true)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+                label("沉浸歌词", focused = true)
+                if (name == "氛围画框") {
+                    instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+                    label(name, focused = true)
+                }
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            }
+            suspend fun closeView() {
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                label("视图", focused = true)
+                instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+                label("播放进度", focused = true)
+            }
+
+            openView("沉浸歌词")
             await("immersion opened") {
                 true.takeIf { nodes().any { it.text?.toString()?.contains("↑ ↓ 切歌") == true } }
             }
@@ -493,8 +511,7 @@ class TvExperienceTest {
             label("下一首")
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
             await("immersion up skips back to first") { true.takeIf { activity.queueIndex == 0 } }
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-            label("播放进度", focused = true)
+            closeView()
 
             // 2. Ambient Gallery mode: Down -> next track, Up -> previous track
             instrumentation.runOnMainSync {
@@ -503,8 +520,7 @@ class TvExperienceTest {
                 tv.prism.playback.ActiveQueue.failureDetail = ""
                 activity.playing = false
             }
-            val galleryBtn = label("画框")
-            assertTrue(galleryBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            openView("氛围画框")
             await("gallery opened") {
                 true.takeIf {
                     nodes().any {
@@ -517,8 +533,7 @@ class TvExperienceTest {
             await("gallery down skips to second") { true.takeIf { activity.queueIndex == 1 } }
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
             await("gallery up skips back to first") { true.takeIf { activity.queueIndex == 0 } }
-            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-            label("播放进度", focused = true)
+            closeView()
         } finally {
             instrumentation.runOnMainSync {
                 activity.resumeStore = originalResume

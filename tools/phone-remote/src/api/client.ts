@@ -55,6 +55,7 @@ try {
 export function online(ok: boolean, expired?: boolean){
   if (!ok && sessionState.disconnects === 0 && sessionState.snapshot && sessionState.snapshot.advancing){
     sessionState.snapshot = Object.assign({}, sessionState.snapshot, {position:displayedPosition(performance.now()),advancing:false});
+    $("dur").classList.remove("pulsing");
   }
   if (expired) sessionState.sessionExpired = true;
   else if (ok) sessionState.sessionExpired = false;
