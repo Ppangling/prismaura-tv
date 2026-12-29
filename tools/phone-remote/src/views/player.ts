@@ -207,11 +207,13 @@ function applyHostLabels(s: RemoteSnapshot){
 
 export function render(s: RemoteSnapshot, localOnly?: boolean){
   var previous = sessionState.snapshot;
-  var titleChanged = !previous || previous.songKey !== s.songKey ||
+  var playbackTargetChanged = !previous || previous.songKey !== s.songKey ||
     previous.queueEntryId !== s.queueEntryId || previous.mvActive !== s.mvActive;
-  if (sessionState.snapshot && sessionState.snapshot.songKey !== s.songKey){
+  if (playbackTargetChanged){
     playbackState.dragging = false;
     playbackState.pendingSeek = null;
+  }
+  if (previous && previous.songKey !== s.songKey){
     playbackState.pendingFavToggle = null;
     var favResetBtn = $("fav");
     if (favResetBtn) favResetBtn.classList.remove("fav-pop", "fav-unpop");
@@ -371,7 +373,7 @@ export function render(s: RemoteSnapshot, localOnly?: boolean){
     var displayTitle = (inMv && s.mvTitle ? s.mvTitle : s.title) || "未在播放";
     $("eyebrow").textContent = inMv ? (s.mvStatus || "正在观看 MV") : (s.playbackMessage || (s.playing ? "正在播放" : "已暂停"));
     $("eq").classList.toggle("on", !!s.advancing);
-    if (titleChanged || $("title").textContent !== displayTitle){
+    if (playbackTargetChanged || $("title").textContent !== displayTitle){
       $("title").textContent = displayTitle;
       $("title").title = displayTitle;
       setTitleExpanded(false);
