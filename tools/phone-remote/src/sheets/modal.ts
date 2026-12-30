@@ -3,6 +3,7 @@ import type { ChoicePreferenceKey, RemoteSnapshot } from "../api/snapshot";
 import { cloudState, hostName, isPlaybackLoading, modeShort, navigationState, preferencesState, qualityName, queuePlacements, searchState, sessionState, sheetsState, sourcesState } from "../store/state";
 import { $, esc, tick, toast, type FocusTarget } from "../views/dom";
 import { platformIcon, trackCover } from "../views/artwork";
+import { searchSources } from "../views/search";
 import { importCapableSources, preferenceValue, render } from "../views/player";
 import { isAccountFeedSessionChanged, syncAccountFeedSession } from "../views/cloud";
 import { accountMarkup, healthMarkup, sourceNode } from "../views/sources";
@@ -605,10 +606,6 @@ export function showSongActions(key: string){
   openSheet(song.title, '<p class="sheet-empty">' + esc([song.artist,song.album,song.source].filter(Boolean).join(' · ')) + '</p>'
     + actions, "songActions");
 }
-export function searchSources(){
-  return (sessionState.snapshot?.sources || []).filter(item => item.enabled && item.supportsSearch !== false);
-}
-
 export function toggleDraftSource(id?: string){
   var draft = sheetsState.draftSources;
   if (id === "") draft.length = 0;
@@ -623,7 +620,7 @@ export function toggleDraftSource(id?: string){
 }
 
 export function showSources(){
-  var enabled = searchSources();
+  var enabled = searchSources(sessionState.snapshot);
   var selected = sheetsState.sheetKind === "sources" ? sheetsState.draftSources : searchState.sources;
   sheetsState.draftSources = selected.filter(id => enabled.some(item => item.id === id));
   sheetsState.sheetSourcesSignature = JSON.stringify(enabled.map(item => [item.id, item.name]));
@@ -715,7 +712,7 @@ export function syncSheet(){
     }
   }
   if (!sheetsState.sheetOpen || sheetsState.sheetKind !== "sources") return;
-  if (JSON.stringify(searchSources().map(item => [item.id, item.name])) !== sheetsState.sheetSourcesSignature) showSources();
+  if (JSON.stringify(searchSources(sessionState.snapshot).map(item => [item.id, item.name])) !== sheetsState.sheetSourcesSignature) showSources();
 }
 
 export function renderPluginReplacement(s: Pick<RemoteSnapshot, "pluginReplacement" | "importBusy">){

@@ -94,9 +94,10 @@ export interface RemoteSource {
   name: string;
   enabled: boolean;
   supportsSearch: boolean;
-  supportsLyricSearch?: boolean;
 
   // Party guests receive only the fields above.
+  searchTypes?: string[];
+  supportsLyricSearch?: boolean;
   platformIcon?: string;
   supportsRecommendations?: boolean;
   supportsCharts?: boolean;

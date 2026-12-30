@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import tv.prism.canSearchLyrics
 import tv.prism.catalog.SearchEntity
+import tv.prism.catalog.availableSearchTypes
 import tv.prism.library.SavedSubject
 import tv.prism.library.Song
 import tv.prism.playback.nextQueuePosition
@@ -344,7 +345,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
                 JSONObject().put("id", plugin.id)
                     .put("name", plugin.displayName)
                     .put("enabled", plugin.enabled)
-                    .put("supportsSearch", plugin.capabilities.has("search"))
+                    .put("supportsSearch", plugin.supportsSearchType("music"))
             }))
             return
         }
@@ -362,6 +363,7 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
             JSONArray(state.plugins.map { plugin ->
                 val canUpdate = plugin.updateCandidates().isNotEmpty()
                 val capabilities = plugin.capabilities
+                val searchTypes = availableSearchTypes(listOf(plugin)).map { it.first }
                 val supportsAccountInfo = capabilities.has("accountInfo")
                 val cachedAccount = if (supportsAccountInfo) plugins.cachedAccountInfo(plugin.id) else null
                 val feedEligibility = plugins.accountFeedEligibility(plugin, cachedAccount)
@@ -373,7 +375,8 @@ internal class PhoneRemoteSnapshot(private val memo: PhoneSnapshotMemo? = null) 
                     .put("supportsRecommendations", capabilities.recommendations)
                     .put("supportsCharts", capabilities.charts)
                     .put("supportsLyricSearch", plugin.canSearchLyrics())
-                    .put("supportsSearch", capabilities.has("search"))
+                    .put("supportsSearch", searchTypes.isNotEmpty())
+                    .put("searchTypes", JSONArray(searchTypes))
                     .put("supportsImport", plugin.metadata.optBoolean("importSheet") || plugin.metadata.optBoolean("importItem"))
                     .put("importHints", JSONArray(capabilities.importHints().take(4)))
                     .put("supportsAccountInfo", supportsAccountInfo)

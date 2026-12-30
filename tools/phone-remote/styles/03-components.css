@@ -37,7 +37,7 @@
 #search-result-status{flex:1;min-width:0}
 #search-result-count{flex:none;font-size:12px}
 #search-result-count:empty{display:none}
-#search-retry,#search-more{margin-top:12px}
+#search-results-card > .btn{margin-top:12px}
 body[data-party="true"] .result-cover{width:41px;height:41px}
 body[data-party="true"] .search-result{min-height:58px;gap:9px}
 body[data-party="true"] .result-head{flex-wrap:wrap}

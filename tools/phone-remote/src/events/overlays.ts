@@ -1,11 +1,11 @@
 import { dismissFeedback, poll, send, sendControl, submitAction } from "../api/client";
 import { commitSourceOrder } from "./sources";
-import { openSheet, closeSheet, openSourceConfig, preferenceChoices, removeSource, requestQueueCenter, requestQueueScrollTop, updateQueueLocator, restoreMainScroll, showHomeShelves, showLyricFallbacks, showPreference, showRadioSources, searchSources, toggleDraftSource, showSourceDetail, showSourcePlatformSheet } from "../sheets/modal";
+import { openSheet, closeSheet, openSourceConfig, preferenceChoices, removeSource, requestQueueCenter, requestQueueScrollTop, updateQueueLocator, restoreMainScroll, showHomeShelves, showLyricFallbacks, showPreference, showRadioSources, toggleDraftSource, showSourceDetail, showSourcePlatformSheet } from "../sheets/modal";
 import { cloudState, hostName, navigationState, preferencesState, searchState, sessionState, sheetsState, sourcesState } from "../store/state";
 import { $, toast, confirmAction } from "../views/dom";
 import { handleFeedActionExpired, loadAccountFeed, openAccountFeed, openAccountFeedSheet, postFeedAction, renderAccountFeedSheet } from "../views/account-feeds";
 import { renderPreferences, renderSheetTarget } from "../views/player";
-import { changeSearchFilters } from "../views/search";
+import { changeSearchFilters, searchSources } from "../views/search";
 import { sourceNode } from "../views/sources";
 
 function setQueueExpanded(button: Element, expanded: boolean){
@@ -45,7 +45,7 @@ export function bindOverlaysEvents() {
   $("source-reset").addEventListener("click", function(){ toggleDraftSource(""); });
   $("source-apply").addEventListener("click", function(){
     var selected = sheetsState.draftSources;
-    if (selected.length === searchSources().length) selected = [];
+    if (selected.length === searchSources(sessionState.snapshot).length) selected = [];
     closeSheet();
     if (selected.length !== searchState.sources.length || selected.some(id => !searchState.sources.includes(id))){
       changeSearchFilters(searchState.type, selected);

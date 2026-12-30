@@ -80,6 +80,9 @@ export function bindControlsEvents() {
   $("search-retry").addEventListener("click", function(){
     submitSearch();
   });
+  $("search-all-sources").addEventListener("click", function(){
+    changeSearchFilters(searchState.type, []);
+  });
   $("search-more").addEventListener("click", function(){ submitSearch(false, true); });
   $("next").addEventListener("click", function(){ sendControl("next", "next"); });
   $("play").addEventListener("click", function(){ sendControl("play", "playPause"); });
