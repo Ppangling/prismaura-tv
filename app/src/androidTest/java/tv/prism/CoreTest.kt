@@ -4421,12 +4421,18 @@ class CoreTest {
     @Test fun playlistSearchTypeEquivalenceDetailMergeAndImportHints() {
         fun pluginWith(metadata: JSONObject) = Plugin(UUID.randomUUID().toString(), "", "", metadata, JSONObject())
 
-        val playlistOnly = pluginWith(JSONObject().put("supportedSearchType", JSONArray(listOf("music", "playlist"))))
-        val sheetOnly = pluginWith(JSONObject().put("supportedSearchType", JSONArray(listOf("music", "sheet"))))
-        val both = pluginWith(JSONObject().put("supportedSearchType", JSONArray(listOf("music", "sheet", "playlist"))))
-        val omitted = pluginWith(JSONObject())
-        val musicOnly = pluginWith(JSONObject().put("supportedSearchType", JSONArray(listOf("music"))))
-        val emptyDeclared = pluginWith(JSONObject().put("supportedSearchType", JSONArray()))
+        fun searchPlugin(types: List<String>? = null): Plugin {
+            val metadata = JSONObject().put("search", true)
+            if (types != null) metadata.put("supportedSearchType", JSONArray(types))
+            return pluginWith(metadata)
+        }
+
+        val playlistOnly = searchPlugin(listOf("music", "playlist"))
+        val sheetOnly = searchPlugin(listOf("music", "sheet"))
+        val both = searchPlugin(listOf("music", "sheet", "playlist"))
+        val omitted = searchPlugin()
+        val musicOnly = searchPlugin(listOf("music"))
+        val emptyDeclared = searchPlugin(emptyList())
 
         assertTrue(playlistOnly.supportsSearchType("music"))
         assertTrue(playlistOnly.supportsSearchType("sheet"))
